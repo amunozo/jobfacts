@@ -1006,3 +1006,87 @@ board_id = "phoenixtechnologiesag"
 name = "Liom"
 ats = "personio"
 board_id = "liom"
+
+[[employer]]
+name = "Salesforce"
+ats = "workday"
+board_id = "salesforce"
+wd = "wd12"
+site = "external_career_site"
+
+[[employer]]
+name = "Wonderful"
+ats = "ashby"
+board_id = "wonderful"
+
+[[employer]]
+name = "Cloudbeds"
+ats = "greenhouse"
+board_id = "cloudbedsthirdpartyboard"
+
+[[employer]]
+name = "3Y Health"
+ats = "ashby"
+board_id = "3y-health"
+
+[[employer]]
+name = "Ruby Labs"
+ats = "ashby"
+board_id = "ruby-labs"
+
+[[employer]]
+name = "Hewlett Packard Enterprise"
+ats = "workday"
+board_id = "hpe"
+wd = "wd5"
+site = "WFMathpe"
+
+[[employer]]
+name = "Fundamental"
+ats = "ashby"
+board_id = "fundamental"
+
+[[employer]]
+name = "AE Studio"
+ats = "greenhouse"
+board_id = "aestudio"
+
+[[employer]]
+name = "AI Digest"
+ats = "ashby"
+board_id = "aidigest"
+
+[[employer]]
+name = "isolutions"
+ats = "personio"
+board_id = "isolutions"
+
+[[employer]]
+name = "Enzian Labs"
+ats = "ashby"
+board_id = "enzianlabs"
+
+[[employer]]
+name = "Anthropic"
+ats = "greenhouse"
+board_id = "anthropic"
+
+[[employer]]
+name = "FAR.AI"
+ats = "ashby"
+board_id = "far.ai"
+
+[[employer]]
+name = "Gray Swan AI"
+ats = "ashby"
+board_id = "Gray%20Swan%20AI"
+
+[[employer]]
+name = "Future of Life Foundation"
+ats = "lever"
+board_id = "futureof-life"
+
+[[employer]]
+name = "Windfall Trust"
+ats = "ashby"
+board_id = "windfall"
