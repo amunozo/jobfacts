@@ -1,0 +1,12 @@
+date: 2026-12-01T17:22:33+01:00
+load generator: a laptop on a home connection, 13th Gen Intel(R) Core(TM) i7-1365U
+ping to the server: 
+health: {"status":"ok","database":true,"open_postings":8564,"last_collection_finished":"2026-12-01T05:32:10.916874+00:00","last_daily_run":{"finished_at":"2026-12-01T05:33:00.636213+00:00","status":"ok"},"embedding_model":"mistral-embed"}
+server: 2 vCPU, 909 MiB RAM
+/jobfacts-prod-app-1 memory=268435456
+/jobfacts-prod-caddy-1 memory=100663296
+/jobfacts-prod-db-1 memory=402653184
+8815
+Qwen/Qwen3-Embedding-0.6B|2504
+mistral-embed|4466
+text-embedding-3-small|2504

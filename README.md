@@ -9,8 +9,8 @@ office is, and the real seniority. Each fact points to the sentence in the
 posting that supports it, so any answer can be checked in seconds. When a
 posting does not state a fact, jobfacts stores "not stated" and never guesses.
 
-**Status (24 November 2026): Milestone 1 built (daily runs verified 18–24 Nov);
-Milestone 2 deployed on AWS Lightsail (outside alerts and server load test
+**Status (1 December 2026): Milestone 1 built (daily runs verified 18–24 Nov);
+Milestone 2 deployed on AWS Lightsail and load-tested there (outside alerts
 remaining).** The collector, extraction, hybrid search, HTTP API, web pages and
 scheduled daily update run on a single Linux server behind HTTPS and a password,
 and the author uses them for their own job search. It is a personal project, not
@@ -112,7 +112,10 @@ flowchart LR
   the compose memory limits, through Caddy over HTTPS, on the real data (about
   2,500 embedded postings; query embeddings cached): p95 310 ms at 25 simulated
   users with 0% errors; at 50 users p95 about 1.0 s (also 0% errors), the
-  database CPU is the limit. Measured on a laptop, not on a real server, with
+  database CPU is the limit. The same test against the deployed server (1
+  December 2026, 2 vCPUs and 1 GB, about 4,500 embedded postings, load sent
+  from a laptop over the internet): p95 540 ms at 25 simulated users, about
+  2.0 s at 50, 0% errors in both, database CPU again the limit. One run, with
   60-second steps and simulated users; see the limits in the document. The web
   server keeps the last 1,024 query embeddings in memory.
 - **Evaluation.** A local labelling web app, reference labels, and an
@@ -191,7 +194,6 @@ longer texts.
 - Outside monitoring alerts (healthchecks.io dead-man switch and an uptime
   monitor for `/health` — the code is deployed, the external checks are not
   configured yet).
-- A load test against the real server (the one above ran on a laptop).
 - PhD and stated-salary fields, salary estimates (Milestone 3).
 - Commute time and relisted roles (Milestone 4).
 
@@ -246,8 +248,8 @@ Each design decision, with the alternatives rejected, is in
 1. **Collection and the first facts** (done): collector, relevance
    filter, extraction with quotes, labelled postings with an accuracy table,
    command-line search.
-2. **A usable service** (deployed; outside alerts and live-server load test
-   remaining): search by meaning (pgvector), a FastAPI service and a
+2. **A usable service** (deployed and load-tested on the server; outside
+   alerts remaining): search by meaning (pgvector), a FastAPI service and a
    simple web page, Docker deployment on one cloud provider, monitoring, an
    accuracy gate in CI, a load test with a stated result.
 3. **More facts and salary:** PhD, stated salary, and a

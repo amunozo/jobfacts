@@ -1,0 +1,23 @@
+  0.22 s  200  hybrid   software engineer python backend
+  0.12 s  200  hybrid   data analyst with sql and dashboards
+  0.15 s  200  hybrid   machine learning engineer for computer vision
+  0.14 s  200  hybrid   devops engineer kubernetes and cloud infrastructure
+  0.12 s  200  hybrid   frontend developer react typescript
+  0.15 s  200  hybrid   product manager for a software platform
+  0.14 s  200  hybrid   cybersecurity analyst
+  0.13 s  200  hybrid   data engineer building pipelines with spark
+  0.12 s  200  hybrid   mobile app developer ios android
+  0.12 s  200  hybrid   quality assurance and test automation engineer
+  0.12 s  200  hybrid   backend developer java microservices
+  0.14 s  200  hybrid   bioinformatics scientist
+  0.12 s  200  hybrid   project manager in the pharmaceutical industry
+  0.13 s  200  hybrid   robotics software engineer
+  0.12 s  200  hybrid   business intelligence consultant
+  0.15 s  200  hybrid   Softwareentwickler Cloud
+  0.13 s  200  hybrid   Datenanalyst Statistik
+  0.13 s  200  hybrid   ingénieur logiciel backend
+  0.12 s  200  hybrid   chef de projet informatique
+  0.14 s  200  hybrid   site reliability engineer
+200  /
+200  /health
+200  /api/search?canton=ZH

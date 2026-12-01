@@ -1,8 +1,10 @@
 # Load test
 
-**Result (8 November 2026, on a laptop, not on the real server): p95 310 ms at 25 simulated
-users with 0% errors. At 50 users the p95 was about 1.0 s (also 0% errors), so 25 is the largest
-step that met the target "under 1 s".** Details, method and limits below.
+**Result on the real server (1 December 2026): p95 540 ms at 25 simulated users with 0% errors.
+At 50 users the p95 was about 2.0 s (also 0% errors), so 25 is the largest step that met the
+target "under 1 s".** The earlier run on a laptop (8 November 2026) gave p95 310 ms at 25 users
+and about 1.0 s at 50. Details, method and limits below; the server run has its own section,
+"On the real server".
 
 ## What a load test is
 
@@ -122,14 +124,67 @@ other steps are in `table.md`.
   CPUs, and cost memory. If more capacity is ever needed, the cheaper search query is the
   lever (an idea, not built: see "Later" in `README.md`).
 
+## On the real server (1 December 2026)
+
+The same simulated users and the same steps (1, 10, 25 and 50 users, 5 new users per second,
+60 seconds measured per step) were run once against the deployed server instead of a scratch
+copy. Files: `loadtest/results/2026-12-01-server/`.
+
+- **Server:** the AWS Lightsail 1 GB plan (2 vCPUs, 909 MiB of memory seen by Linux, 2 GB swap),
+  the production stack with its memory limits (database 384 MB, app 256 MB, Caddy 96 MB), one
+  uvicorn worker.
+- **Load generator:** Locust on the laptop described above, over a home internet connection, so
+  every time below includes the network and TLS between the laptop and the server. `/health`,
+  which costs the server almost nothing, took 53 ms (p50, 1 user) against 12 to 14 ms in the
+  laptop run: about 40 ms per request is the network.
+- **Data:** 8,564 open board postings, 4,466 postings with a Mistral vector (the laptop run had
+  6,058 and 2,508).
+- **Cache warm:** one request per phrase first, as before. That day Mistral's own API was
+  refusing requests, so the 20 query embeddings came through the OpenRouter backup route
+  (`docs/search.md`); during the steps every query was served from the cache.
+
+| Users | Requests/s | p50 | p95 | p99 | max | Failed requests |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.5 | 130 | 200 | 270 | 270 | 0 of 29 |
+| 10 | 4.7 | 130 | 230 | 410 | 445 | 0 of 281 |
+| 25 | 11.1 | 220 | 540 | 720 | 774 | 0 of 666 |
+| 50 | 13.7 | 1,700 | 2,000 | 2,200 | 2,379 | 0 of 826 |
+
+Containers at the 50-user step (`docker stats` every 3 seconds, read over SSH):
+
+| Container | Memory, highest sample | Memory limit | CPU, average of samples |
+|---|---:|---:|---:|
+| `app` | 122 MiB | 256 MiB | 28% |
+| `db` | 133 MiB | 384 MiB | 157% |
+| `caddy` | 30 MiB | 96 MiB | 2% |
+
+What it shows:
+
+- **The same shape as on the laptop, with the knee between 25 and 50 users,** and the database
+  again the limit: its CPU went from 39% (10 users) to 127% (25) and 157% (50) of the 200%
+  ceiling, and the whole machine was 3% idle at 50 users (`vmstat`). Throughput stopped
+  growing near 14 requests/s (laptop: 18).
+- **The server is slower than the laptop stand-in under load:** p95 540 ms against 310 ms at
+  25 users, about 2.0 s against 1.0 s at 50. About 40 ms of each request is the network; the
+  rest is a slower CPU and more data (about 1.8 times the vectors, 1.4 times the postings).
+  How much each of the two contributes was not measured.
+- **No CPU time was taken away by the host:** `vmstat` showed 0% steal in every step, so the
+  burst limit of the plan was not reached in these four minutes. A longer test could reach it.
+- **Memory was never close to a limit,** and no request failed or fell back to word search.
+
+Limits specific to this run: one run only (the laptop result was checked with two); one minute
+per step; the load generator was a laptop on a home connection, whose own delays are inside
+the numbers; and it was run in the afternoon, when the daily collection and the backup do not
+run.
+
 ## Limits of this result
 
-- **Not the real server.** This is a laptop, with two efficiency-core threads standing in for the
-  Lightsail plan's 2 vCPUs. Lightsail's CPUs are shared and burstable (it allows a burst of
+- **The laptop run is not the real server** (the section above is). It used two
+  efficiency-core threads standing in for the Lightsail plan's 2 vCPUs. Lightsail's CPUs are shared and burstable (it allows a burst of
   full speed, then limits to a baseline share), so the real server can be slower, and slow down
   further in a long test. The speed of an efficiency core against a Lightsail vCPU is
   not measured. Treat the numbers as the shape of the curve (the knee is between 25 and 50 users),
-  not as a promise. A test against the real server has not been made.
+  not as a promise.
 - **Cached embeddings.** The 20 phrases were embedded before the test. A new query pays one
   Mistral API call: in the warm-up, the first request of each phrase took 0.4 to 1.7 s, against
   about 0.12 s when the phrase was cached. People type new queries all the time, so a real hybrid
@@ -165,3 +220,5 @@ Do that only against your own server.
 - `loadtest/compose.loadtest.yml`: the CPU limit (test only; production file untouched).
 - `loadtest/warmup.py`, `loadtest/summarize.py`: the cache warm-up and the table.
 - `loadtest/results/2026-11-08/`: Locust CSV files per step, container samples, `table.md`.
+- `loadtest/results/2026-12-01-server/`: the same for the run against the real server, plus
+  `vmstat` samples of the machine.
