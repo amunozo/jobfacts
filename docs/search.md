@@ -249,6 +249,15 @@ already stored; running it again continues.
 start when the estimate costs more than $2. It then prints the tokens the provider counted and
 the cost (Mistral $0.10, OpenAI $0.02 per million tokens; Qwen is local and free).
 
+**Backup route.** The Mistral embedder also has OpenRouter as a backup when `OPENROUTER_API_KEY`
+is set (`mistralai/mistral-embed-2312`, the same model at the same price; on 12 stored postings
+the vectors had a cosine similarity of at least 0.99998 with the stored ones, so nothing is
+re-embedded and the model id stays `mistral-embed`). A call that still fails on Mistral after its
+retries is repeated on OpenRouter; after 3 failed calls in a row the embedder stops calling
+Mistral (in the web app until it restarts). With only the OpenRouter key set, OpenRouter is the
+only route. One line on stderr says when the backup is first used and when the switch happens;
+`daily` and `embed` print how many calls it served. See docs/decisions.md (2026-12-01).
+
 **Local model.** Qwen3-Embedding-0.6B needs `sentence-transformers` and torch (CPU wheels),
 in the optional uv group `embed-local`, which the server and CI do not install. Run it with
 `uv run --group embed-local jobfacts embed --model qwen`. It runs in float32 with 8 threads

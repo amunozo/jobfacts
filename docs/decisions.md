@@ -792,3 +792,21 @@ Newest at the bottom.
 - **Rejected:** using the first-seen date only (the wrong date for old postings on a new board);
   making `newest` the default with a query (buries the best match); ordering by the raw
   `posted_at` without the cap (a future or bumped date would put a posting first for ever).
+
+## 2026-12-01: OpenRouter as a backup route for Mistral embeddings
+- **What:** when a Mistral embedding call still fails after its retries, for any reason, the same
+  texts go to OpenRouter (`mistralai/mistral-embed-2312`, through the OpenAI-compatible endpoint).
+  After 3 calls in a row that failed on Mistral, that embedder object no longer calls it, so in
+  the web app it lasts until the app restarts. The route is on when `OPENROUTER_API_KEY` is set;
+  without `MISTRAL_API_KEY` OpenRouter is the only route. Stored vectors, the model id
+  `mistral-embed` in the database and the similarity floor do not change. `daily` and
+  `jobfacts embed` report how many calls the backup served.
+- **Why:** on 1 December Mistral's own API started answering HTTP 402 (no subscription), so
+  search fell back to words and the daily run embedded nothing. OpenRouter serves the same model
+  at the same list price ($0.10 per million tokens). Measured on 12 stored postings (the same
+  6,000 characters): the cosine similarity between the stored Mistral vector and the OpenRouter
+  vector was at least 0.99998 for all 12, and 5 of the 12 were identical.
+- **Rejected:** re-embedding everything with another model (costs a new evaluation and the old
+  vectors would no longer match); making OpenRouter the only route (a second provider is only
+  useful if the first one stays the default); switching only on 402 (any failure after the
+  retries goes to the backup, as with the Jev backup).

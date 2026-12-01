@@ -508,6 +508,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"tokens {summary.tokens}, cost ${summary.cost:.4f}, {summary.seconds:.0f}s "
                 f"(pool {embed.pool_size(conn)})"
             )
+            if line := embed.backup_line(embedder):
+                print(line)
             return 0
         if args.command == "meaning-eval":
             from jobfacts import meaning_eval

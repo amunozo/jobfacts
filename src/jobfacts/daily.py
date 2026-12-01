@@ -141,6 +141,8 @@ def _embed(conn, totals: dict) -> None:
         f"{summary.model} at {summary.budget} characters: embedded {summary.embedded}, "
         f"unchanged {summary.skipped}, tokens {summary.tokens}, cost ${summary.cost:.4f}"
     )
+    if line := embed.backup_line(embedder):
+        print(line)
     totals["embedded"] = summary.embedded
     totals["cost"] = totals.get("cost", 0.0) + summary.cost
 

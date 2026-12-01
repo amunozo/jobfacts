@@ -107,7 +107,9 @@ git clone https://github.com/amunozo/jobfacts.git ~/jobfacts
      read it with `grep JOBFACTS_WEB_PASSWORD ~/jobfacts/.env`);
    - the web address, suggesting `<ip-with-dashes>.sslip.io` from the server's public IP;
    - `MISTRAL_API_KEY`, `TYPESAFE_API_KEY`, `OPENROUTER_API_KEY` (pasted silently; never
-     shown or logged). The meaning search and the daily run need the first two;
+     shown or logged). The daily run needs the TypeSafe key; the meaning search and the daily
+     embeddings need the Mistral key or the OpenRouter key. With both, OpenRouter is the backup
+     route for the Mistral embeddings and for Jev;
 6. installs and enables the two timers;
 7. builds the image, starts the stack, and applies the database migrations.
 

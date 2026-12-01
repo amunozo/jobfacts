@@ -144,24 +144,107 @@ def with_retries(call: Callable, attempts: int, sleep: Callable[[float], None] =
             sleep(wait)
 
 
+BACKUP_AFTER_FAILURES = 3  # calls in a row that failed on the primary before it is skipped
+# OpenRouter serves the same Mistral model: on 12 stored postings the stored vector and the
+# OpenRouter one had a cosine similarity of at least 0.99998 (docs/decisions.md, 2026-12-01).
+OPENROUTER_MISTRAL_MODEL = "mistralai/mistral-embed-2312"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+
+
+def failure_note(error: Exception) -> str:
+    """Type name and status code of an error, never its message (it may quote the response)."""
+    status = getattr(error, "status_code", None)
+    return type(error).__name__ + (f", status {status}" if status is not None else "")
+
+
 class ApiEmbedder(Embedder):
-    """An OpenAI-compatible embeddings endpoint; the API reports the tokens it counted."""
+    """An OpenAI-compatible embeddings endpoint; the API reports the tokens it counted.
+
+    With a `backup_client` (the same model through another provider, `backup_model` its id
+    there) a call that still fails on the primary after its retries is repeated on the backup.
+    After BACKUP_AFTER_FAILURES such calls in a row the primary is not called again by this
+    object: the web app builds its embedder once, so there it lasts until the app restarts.
+    `client=None` means the backup only. `calls` counts successful requests (one per document
+    batch or query), `backup_calls` those the backup served."""
 
     def __init__(
-        self, alias, model, price_per_mtok, client, max_items, max_chars, sleep=time.sleep
+        self,
+        alias,
+        model,
+        price_per_mtok,
+        client,
+        max_items,
+        max_chars,
+        sleep=time.sleep,
+        backup_client=None,
+        backup_model=None,
     ):
         self.alias, self.model, self.price_per_mtok = alias, model, price_per_mtok
         self.client, self.max_items, self.max_chars = client, max_items, max_chars
         self.chunk = 64
         self.sleep = sleep
+        self.backup_client, self.backup_model = backup_client, backup_model
+        self.calls = 0
+        self.backup_calls = 0
+        self._failures = 0  # primary calls in a row that failed
+        self._backup_noted = False
+        self._lock = threading.Lock()  # the web app shares one embedder between threads
 
-    def _call(self, texts: list[str], attempts: int = RETRY_ATTEMPTS):
+    def _create(self, client, model, texts: list[str], attempts: int):
         def create():
-            return self.client.embeddings.create(
-                model=self.model, input=texts, encoding_format="float"
-            )
+            return client.embeddings.create(model=model, input=texts, encoding_format="float")
 
         return with_retries(create, attempts, lambda s: self.sleep(s))
+
+    def _primary_failed(self, error: Exception) -> None:
+        """Count the failed call and say once that the backup takes over, and once more when
+        the primary is dropped for good."""
+        with self._lock:
+            self._failures += 1
+            # only the call that makes the switch says so (others may still be in flight)
+            switched = self.client is not None and self._failures >= BACKUP_AFTER_FAILURES
+            if switched:
+                self.client = None
+            first = not self._backup_noted
+            self._backup_noted = True
+        if switched:
+            print(
+                f"  embedding: {self.alias} primary failed {BACKUP_AFTER_FAILURES} calls in a "
+                f"row (last: {failure_note(error)}); using the backup only",
+                file=sys.stderr,
+                flush=True,
+            )
+        elif first:
+            print(
+                f"  embedding: {self.alias} primary failed ({failure_note(error)}); "
+                "using the backup",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    def _call(self, texts: list[str], attempts: int = RETRY_ATTEMPTS):
+        client, primary_error = self.client, None
+        if client is not None:
+            try:
+                response = self._create(client, self.model, texts, attempts)
+            except Exception as error:
+                if self.backup_client is None:
+                    raise
+                primary_error = error
+                self._primary_failed(error)
+            else:
+                with self._lock:
+                    self._failures = 0
+                    self.calls += 1
+                return response
+        try:
+            response = self._create(self.backup_client, self.backup_model, texts, attempts)
+        except Exception as backup_error:
+            raise backup_error from primary_error
+        with self._lock:
+            self.calls += 1
+            self.backup_calls += 1
+        return response
 
     def embed_documents(self, texts: list[str]) -> Embedded:
         vectors: list[list[float] | None] = [None] * len(texts)
@@ -178,19 +261,45 @@ class ApiEmbedder(Embedder):
         return list(self._call([text], QUERY_ATTEMPTS).data[0].embedding)
 
 
+def backup_line(embedder) -> str | None:
+    """One line for the run summary when the backup served calls, else None."""
+    served = getattr(embedder, "backup_calls", 0)
+    if not served:
+        return None
+    return f"OpenRouter backup served {served} of {embedder.calls} embedding calls"
+
+
 def mistral_embedder() -> ApiEmbedder:
+    """Mistral's own API, with OpenRouter as the backup when OPENROUTER_API_KEY is set (the
+    backup alone if there is no MISTRAL_API_KEY)."""
     from openai import OpenAI
 
     load_dotenv()
-    client = OpenAI(
-        api_key=os.environ["MISTRAL_API_KEY"],
-        base_url="https://api.mistral.ai/v1",
-        timeout=120,
-        max_retries=1,  # retries with a longer backoff are made by `with_retries`
+    # an empty or blank value in .env means "not set"
+    backup_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    key = os.environ.get("MISTRAL_API_KEY", "").strip()
+    if not key and not backup_key:
+        raise KeyError("MISTRAL_API_KEY")
+
+    def build(api_key, base_url):
+        # retries with a longer backoff are made by `with_retries`
+        return OpenAI(api_key=api_key, base_url=base_url, timeout=120, max_retries=1)
+
+    client = build(key, "https://api.mistral.ai/v1") if key else None
+    backup = build(backup_key, OPENROUTER_URL) if backup_key else None
+    # List price read in 2026-11: $0.10 per million tokens (the same on OpenRouter). Mistral
+    # limits the tokens of one request (16384), so a request carries at most 16 texts and 20000
+    # characters.
+    return ApiEmbedder(
+        "mistral",
+        "mistral-embed",
+        0.10,
+        client,
+        16,
+        20000,
+        backup_client=backup,
+        backup_model=OPENROUTER_MISTRAL_MODEL if backup else None,
     )
-    # List price read in 2026-11: $0.10 per million tokens. Mistral limits the tokens of one
-    # request (16384), so a request carries at most 16 texts and 20000 characters.
-    return ApiEmbedder("mistral", "mistral-embed", 0.10, client, 16, 20000)
 
 
 def openai_embedder() -> ApiEmbedder:

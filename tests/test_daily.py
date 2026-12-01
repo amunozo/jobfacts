@@ -209,3 +209,48 @@ def test_a_failing_embedder_does_not_fail_the_daily_run(monkeypatch, capsys):
     assert daily.run_daily() == 0
     out = capsys.readouterr().out
     assert "warning: embedding skipped" in out and "0 embedded" in out
+
+
+class CountingEmbedder:
+    """Stands in for an embedder that has served calls, some of them through the backup."""
+
+    alias, model = "mistral", "mistral-embed"
+
+    def __init__(self, backup_calls, calls):
+        self.backup_calls, self.calls = backup_calls, calls
+
+
+def _summary():
+    return daily.embed.EmbedSummary("mistral-embed", 6000, 7, 3, 1200, 0.0012, 1.0)
+
+
+@pytest.mark.parametrize("backup_calls", [0, 7])
+def test_embed_step_reports_the_backup_only_when_it_served_calls(monkeypatch, capsys, backup_calls):
+    embedder = CountingEmbedder(backup_calls, 12)
+    monkeypatch.setattr(daily.embed, "make_embedder", lambda alias: embedder)
+    monkeypatch.setattr(daily.embed, "run_embed", lambda conn, e: _summary())
+    daily._embed(RecordingConn(), {"cost": 0.0})
+    out = capsys.readouterr().out
+    assert "embedded 7" in out
+    if backup_calls:
+        assert daily.embed.backup_line(embedder) in out
+    else:
+        assert "OpenRouter" not in out
+
+
+@pytest.mark.parametrize("backup_calls", [0, 7])
+def test_embed_command_reports_the_backup_only_when_it_served_calls(
+    monkeypatch, capsys, backup_calls
+):
+    embedder = CountingEmbedder(backup_calls, 12)
+    monkeypatch.setattr(cli.db, "connect", lambda: FakeConn())
+    monkeypatch.setattr(cli.embed, "make_embedder", lambda alias: embedder)
+    monkeypatch.setattr(cli.embed, "run_embed", lambda conn, e, **kw: _summary())
+    monkeypatch.setattr(cli.embed, "pool_size", lambda conn: 10)
+    assert cli.main(["embed", "--model", "mistral"]) == 0
+    out = capsys.readouterr().out
+    assert "embedded 7" in out
+    if backup_calls:
+        assert cli.embed.backup_line(embedder) in out
+    else:
+        assert "OpenRouter" not in out

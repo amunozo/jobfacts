@@ -83,7 +83,9 @@ flowchart LR
   falls back to full text when the query cannot be embedded. A posting enters
   the similarity ranking only above a measured similarity floor, so a
   nonsense query returns nothing instead of its 200 nearest postings. `jobfacts daily`
-  embeds new and changed postings. See `docs/search.md`.
+  embeds new and changed postings. If Mistral's API fails, the same model through
+  OpenRouter is used as a backup (12 stored postings: cosine similarity at least
+  0.99998 with the stored vectors). See `docs/search.md`.
 - **HTTP API and search page.** `jobfacts serve` starts a
   FastAPI service: `/api/search` returns the same results as `jobfacts search
   --json`, `/` is a server-rendered search page (filters, facts and their
@@ -217,7 +219,7 @@ API key; relevance and extraction need `TYPESAFE_API_KEY`.
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
-About 970 tests (970 as of 1 December 2026); the database tests use the compose database and are skipped
+About 1,000 tests (996 as of 1 December 2026); the database tests use the compose database and are skipped
 locally when it is not running. GitHub Actions runs the same checks, with a
 PostgreSQL service, on every push and pull request; there the database tests
 fail instead of being skipped. A last step runs the accuracy gate
@@ -289,4 +291,5 @@ Python 3.12, FastAPI, Jinja2, pydantic, PostgreSQL 16 with pgvector,
 psycopg/psycopg_pool with plain SQL migrations, httpx, Docker Compose, Caddy
 (HTTPS), AWS Lightsail, systemd timers, Locust, pytest, ruff, uv, and GitHub
 Actions. Model/API providers: TypeSafe (Jev classifier), Mistral
-(`mistral-embed`), OpenRouter (comparison models and the Jev backup route).
+(`mistral-embed`), OpenRouter (comparison models and the backup route for Jev and for
+the Mistral embeddings).

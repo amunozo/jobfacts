@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -410,3 +411,355 @@ def test_query_cache_is_safe_with_many_threads():
             )
         )
     assert results == [[i % 20] for i in range(400)] and len(cache) <= 8
+
+
+# ---------- OpenRouter as a backup route for Mistral embeddings ----------
+
+
+class RouteClient:
+    """A fake embeddings route. `script` holds one outcome per request (None = answer, an
+    exception = raise it); once it is used up every request is answered. Answers carry `mark`
+    as their second number and `per_char` tokens per character, so the route that answered can
+    be told apart."""
+
+    def __init__(self, script=(), mark=1.0, per_char=1):
+        self.script, self.mark, self.per_char = list(script), mark, per_char
+        self.calls = []  # (model, texts) of every request, failed or not
+        self.embeddings = SimpleNamespace(create=self.create)
+
+    def create(self, model, input, encoding_format):
+        self.calls.append((model, list(input)))
+        if self.script:
+            outcome = self.script.pop(0)
+            if outcome is not None:
+                raise outcome
+        data = [
+            SimpleNamespace(index=i, embedding=[float(len(t)), self.mark])
+            for i, t in enumerate(input)
+        ]
+        return SimpleNamespace(
+            data=data[::-1],
+            usage=SimpleNamespace(prompt_tokens=self.per_char * sum(len(t) for t in input)),
+        )
+
+
+def _routes(primary_script=(), backup_script=(), max_items=10, backup=True):
+    waits = []
+    primary = RouteClient(primary_script, mark=1.0, per_char=1)
+    second = RouteClient(backup_script, mark=2.0, per_char=100) if backup else None
+    emb = ApiEmbedder(
+        "mistral",
+        "mistral-embed",
+        0.10,
+        primary,
+        max_items,
+        20000,
+        sleep=waits.append,
+        backup_client=second,
+        backup_model=embed.OPENROUTER_MISTRAL_MODEL if backup else None,
+    )
+    return emb, primary, second, waits
+
+
+def test_backup_constants():
+    assert embed.BACKUP_AFTER_FAILURES == 3
+    assert embed.OPENROUTER_MISTRAL_MODEL == "mistralai/mistral-embed-2312"
+
+
+def test_a_working_primary_never_calls_the_backup():
+    emb, primary, backup, waits = _routes()
+    assert (emb.calls, emb.backup_calls) == (0, 0)
+    out = emb.embed_documents(["a", "bb"])
+    assert out.vectors == [[1.0, 1.0], [2.0, 1.0]] and out.tokens == 3
+    assert emb.embed_query("ccc") == [3.0, 1.0]
+    assert primary.calls == [("mistral-embed", ["a", "bb"]), ("mistral-embed", ["ccc"])]
+    assert backup.calls == [] and waits == []
+    assert (emb.calls, emb.backup_calls) == (2, 0)
+    assert emb.model == "mistral-embed" and emb.cost(1_000_000) == pytest.approx(0.10)
+
+
+def test_a_non_retryable_primary_error_goes_to_the_backup_at_once():
+    emb, primary, backup, waits = _routes([ApiError(402)])
+    out = emb.embed_documents(["a", "bb"])
+    assert len(primary.calls) == 1 and waits == []  # 402 is not retried on the primary
+    assert backup.calls == [(embed.OPENROUTER_MISTRAL_MODEL, ["a", "bb"])]
+    assert out.vectors == [[1.0, 2.0], [2.0, 2.0]]  # the backup's vectors
+    assert out.tokens == 300  # the backup's token count
+    assert (emb.calls, emb.backup_calls) == (1, 1)
+
+
+def test_a_retryable_primary_error_uses_all_attempts_then_the_backup():
+    # documents: the primary gets RETRY_ATTEMPTS tries; the backup has the same retry rules
+    emb, primary, backup, waits = _routes([ApiError(503)] * 20, [ApiError(429)])
+    assert emb.embed_documents(["a"]).vectors == [[1.0, 2.0]]
+    assert len(primary.calls) == embed.RETRY_ATTEMPTS
+    assert len(backup.calls) == 2
+    assert waits == [2.0, 4.0, 8.0, 16.0, 32.0, 2.0]  # injected: nothing really sleeps
+
+    # a query: QUERY_ATTEMPTS tries on the primary, then the backup
+    emb, primary, backup, waits = _routes([ApiError(503)] * 20)
+    assert emb.embed_query("dddd") == [4.0, 2.0]
+    assert len(primary.calls) == embed.QUERY_ATTEMPTS
+    assert backup.calls == [(embed.OPENROUTER_MISTRAL_MODEL, ["dddd"])]
+    assert len(waits) == embed.QUERY_ATTEMPTS - 1
+    assert emb.backup_calls == 1
+
+
+def test_when_both_routes_fail_the_backup_error_is_raised_with_the_primary_as_cause():
+    first = ApiError(402)
+    emb, primary, backup, waits = _routes([first], [ApiError(500) for _ in range(20)])
+    with pytest.raises(ApiError) as caught:
+        emb.embed_documents(["a"])
+    assert caught.value.status_code == 500
+    assert caught.value.__cause__ is first
+    assert len(backup.calls) == embed.RETRY_ATTEMPTS  # the backup's normal retries
+    assert (emb.calls, emb.backup_calls) == (0, 0)  # failed calls are not counted
+
+
+def test_after_three_failed_primary_calls_only_the_backup_is_used():
+    emb, primary, backup, _ = _routes([ApiError(402)] * 10)
+    for _ in range(embed.BACKUP_AFTER_FAILURES):
+        emb.embed_query("q")
+    assert len(primary.calls) == 3
+    emb.embed_query("q")
+    emb.embed_documents(["a", "bb"])
+    assert len(primary.calls) == 3  # never called again by this embedder
+    assert len(backup.calls) == 5 and (emb.calls, emb.backup_calls) == (5, 5)
+
+
+def test_the_failure_count_is_per_call_not_per_attempt():
+    # each query tries the primary QUERY_ATTEMPTS times; three failed queries trip the switch
+    emb, primary, backup, _ = _routes([ApiError(503)] * 100)
+    for _ in range(3):
+        emb.embed_query("q")
+    assert len(primary.calls) == 3 * embed.QUERY_ATTEMPTS
+    emb.embed_query("q")
+    assert len(primary.calls) == 3 * embed.QUERY_ATTEMPTS and emb.backup_calls == 4
+
+
+def test_a_primary_success_resets_the_failure_count():
+    script = [ApiError(402), ApiError(402), None, ApiError(402), None]
+    emb, primary, backup, _ = _routes(script)
+    for _ in range(4):  # fail, fail, success (reset), fail
+        emb.embed_query("q")
+    assert emb.embed_query("q") == [1.0, 1.0]  # only one failure since the reset: primary again
+    assert len(primary.calls) == 5
+    assert (emb.calls, emb.backup_calls) == (5, 3)
+
+
+def test_without_a_backup_the_primary_error_is_raised_as_before():
+    first = ApiError(402)
+    emb, primary, _, waits = _routes([first] + [ApiError(402) for _ in range(5)], backup=False)
+    with pytest.raises(ApiError) as caught:
+        emb.embed_query("q")
+    assert caught.value is first and waits == []
+    for _ in range(3):
+        with pytest.raises(ApiError):
+            emb.embed_query("q")
+    assert len(primary.calls) == 4  # no switch without a backup
+    assert (emb.calls, emb.backup_calls) == (0, 0)
+
+
+def test_backup_only_embedder_works_without_a_primary():
+    waits = []
+    backup = RouteClient(mark=2.0, per_char=100)
+    emb = ApiEmbedder(
+        "mistral",
+        "mistral-embed",
+        0.10,
+        None,
+        16,
+        20000,
+        sleep=waits.append,
+        backup_client=backup,
+        backup_model=embed.OPENROUTER_MISTRAL_MODEL,
+    )
+    out = emb.embed_documents(["a", "bb"])
+    assert out.vectors == [[1.0, 2.0], [2.0, 2.0]] and out.tokens == 300
+    assert emb.embed_query("ccc") == [3.0, 2.0]
+    assert [model for model, _ in backup.calls] == [embed.OPENROUTER_MISTRAL_MODEL] * 2
+    assert (emb.calls, emb.backup_calls) == (2, 2)
+    assert emb.model == "mistral-embed"  # the id stored in the database does not change
+
+
+def test_a_primary_failure_partway_keeps_order_and_sums_tokens_across_routes():
+    # one text per batch: batch 1 primary, batch 2 backup, batch 3 primary again
+    emb, primary, backup, _ = _routes([None, ApiError(402)], max_items=1)
+    out = emb.embed_documents(["a", "bb", "ccc"])
+    assert out.vectors == [[1.0, 1.0], [2.0, 2.0], [3.0, 1.0]]
+    assert out.tokens == 1 + 200 + 3
+    assert backup.calls == [(embed.OPENROUTER_MISTRAL_MODEL, ["bb"])]
+    assert [texts for _, texts in primary.calls] == [["a"], ["bb"], ["ccc"]]
+    assert (emb.calls, emb.backup_calls) == (3, 1)
+
+
+class PaymentError(Exception):
+    """A provider error whose message and response hold text that must never be printed."""
+
+    status_code = 402
+
+    def __init__(self, marker):
+        super().__init__(f"Error code: 402 - {marker}")
+        self.response = SimpleNamespace(headers={}, text=marker)
+
+
+def test_the_first_backup_use_and_the_switch_print_one_line_each(capsys):
+    marker = "RESPONSE-TEXT-MARKER-91"
+    emb, *_ = _routes([PaymentError(marker) for _ in range(5)])
+    emb.embed_query("q")
+    err = capsys.readouterr().err
+    assert "PaymentError" in err and "402" in err and marker not in err
+    emb.embed_query("q")  # the backup again: no new notice
+    assert capsys.readouterr().err == ""
+    emb.embed_query("q")  # third failure: the switch to backup only is announced
+    err = capsys.readouterr().err
+    assert err.strip() and marker not in err
+    emb.embed_query("q")  # backup only from now on: silent
+    assert capsys.readouterr().err == ""
+
+
+def test_backup_line():
+    assert embed.backup_line(FakeEmbedder()) is None  # no counters
+    assert embed.backup_line("mistral") is None
+    emb, *_ = _routes()
+    emb.embed_query("q")
+    assert embed.backup_line(emb) is None  # the backup served nothing
+    emb, *_ = _routes([ApiError(402), None, ApiError(402)], max_items=1)
+    emb.embed_documents(["a", "b", "c", "d"])
+    line = embed.backup_line(emb)
+    assert "OpenRouter" in line
+    assert re.search(r"\b2\b", line) and re.search(r"\b4\b", line)  # 2 of 4 calls
+
+
+# ---------- building the Mistral embedder from the environment (no network) ----------
+
+
+class FakeOpenAI:
+    """Stands in for `openai.OpenAI`: records the clients built; a client whose base URL is in
+    `failing` raises a 402 on every request."""
+
+    built = []
+    failing = set()
+
+    def __init__(self, api_key=None, base_url=None, **kwargs):
+        self.api_key, self.base_url, self.kwargs = api_key, base_url, kwargs
+        self.route = RouteClient(
+            [PaymentError("REPLY-MARKER-55")] * 50 if base_url in self.failing else []
+        )
+        self.embeddings = self.route.embeddings
+        FakeOpenAI.built.append(self)
+
+
+MISTRAL_URL = "https://api.mistral.ai/v1"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+
+
+@pytest.fixture
+def fake_openai(monkeypatch):
+    import openai
+
+    monkeypatch.setattr(embed, "load_dotenv", lambda *a, **k: None)  # never read a real .env
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(embed, "OpenAI", FakeOpenAI, raising=False)
+    monkeypatch.setattr(FakeOpenAI, "built", [])
+    monkeypatch.setattr(FakeOpenAI, "failing", set())
+    for key in ("MISTRAL_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    return FakeOpenAI
+
+
+def _by_url(fake):
+    return {c.base_url: c for c in fake.built}
+
+
+def _same_limits(emb):
+    assert (emb.alias, emb.model, emb.price_per_mtok) == ("mistral", "mistral-embed", 0.10)
+    assert (emb.max_items, emb.max_chars) == (16, 20000)
+
+
+def test_mistral_embedder_with_both_keys_has_the_backup(fake_openai, monkeypatch, capsys):
+    monkeypatch.setenv("MISTRAL_API_KEY", "mk-invented-key-1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-invented-key-2")
+    fake_openai.failing = {MISTRAL_URL}
+    emb = embed.mistral_embedder()
+    _same_limits(emb)
+    clients = _by_url(fake_openai)
+    assert set(clients) == {MISTRAL_URL, OPENROUTER_URL}
+    assert clients[MISTRAL_URL].api_key == "mk-invented-key-1"
+    assert clients[OPENROUTER_URL].api_key == "or-invented-key-2"
+
+    assert emb.embed_query("q") == [1.0, 1.0]
+    assert clients[MISTRAL_URL].route.calls == [("mistral-embed", ["q"])]
+    assert clients[OPENROUTER_URL].route.calls == [("mistralai/mistral-embed-2312", ["q"])]
+    assert emb.backup_calls == 1
+    err = capsys.readouterr().err
+    assert "402" in err
+    for secret in ("mk-invented-key-1", "or-invented-key-2", "REPLY-MARKER-55"):
+        assert secret not in err
+
+
+def test_mistral_embedder_with_only_the_openrouter_key_is_backup_only(fake_openai, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-invented-key-2")
+    emb = embed.mistral_embedder()  # no error at construction
+    _same_limits(emb)
+    clients = _by_url(fake_openai)
+    assert set(clients) == {OPENROUTER_URL}
+    assert emb.embed_query("q") == [1.0, 1.0]
+    assert clients[OPENROUTER_URL].route.calls == [("mistralai/mistral-embed-2312", ["q"])]
+    assert emb.backup_calls == 1
+
+
+def test_mistral_embedder_with_only_the_mistral_key_has_no_backup(fake_openai, monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "mk-invented-key-1")
+    emb = embed.mistral_embedder()
+    _same_limits(emb)
+    assert set(_by_url(fake_openai)) == {MISTRAL_URL}
+    fake_openai.built[0].route.script = [PaymentError("x")]
+    with pytest.raises(PaymentError):
+        emb.embed_query("q")
+
+
+def test_mistral_embedder_without_keys_fails_as_before(fake_openai):
+    with pytest.raises(KeyError, match="MISTRAL_API_KEY"):
+        embed.mistral_embedder()
+
+
+def test_openai_embedder_has_no_backup(fake_openai, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-invented-key-3")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-invented-key-2")
+    emb = embed.openai_embedder()
+    assert len(fake_openai.built) == 1 and emb.model == "text-embedding-3-small"
+    fake_openai.built[0].route.script = [PaymentError("x")]
+    with pytest.raises(PaymentError):
+        emb.embed_query("q")
+
+
+def test_a_query_gets_only_the_query_attempts_on_a_failing_backup_too():
+    """A search must not hang: when both routes fail, the backup is tried twice, not six times."""
+    emb, primary, backup, waits = _routes([ApiError(503)] * 20, [ApiError(503)] * 20)
+    with pytest.raises(ApiError):
+        emb.embed_query("q")
+    assert len(primary.calls) == embed.QUERY_ATTEMPTS
+    assert len(backup.calls) == embed.QUERY_ATTEMPTS
+    assert waits == [2.0, 2.0]
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_key_counts_as_not_set(fake_openai, monkeypatch, blank):
+    monkeypatch.setenv("MISTRAL_API_KEY", "mk-invented-key-1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", blank)
+    embed.mistral_embedder()
+    assert set(_by_url(fake_openai)) == {MISTRAL_URL}  # no backup client is built
+    monkeypatch.setenv("MISTRAL_API_KEY", blank)
+    with pytest.raises(KeyError, match="MISTRAL_API_KEY"):
+        embed.mistral_embedder()
+
+
+def test_the_switch_line_is_printed_once_even_when_later_failures_arrive(capsys):
+    """Calls already on their way to the primary when it is dropped fail later; they must not
+    announce the switch again."""
+    emb, primary, _, _ = _routes([ApiError(402)] * 10)
+    for _ in range(embed.BACKUP_AFTER_FAILURES):
+        emb.embed_query("q")
+    emb._primary_failed(ApiError(402))  # a call that started before the switch
+    assert capsys.readouterr().err.count("using the backup only") == 1
