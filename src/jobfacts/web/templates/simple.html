@@ -6,6 +6,12 @@
     <input id="query" name="query" type="search" maxlength="500" value="{{ query }}" placeholder="e.g. machine learning engineer"{% if not searched %} autofocus{% endif %}>
     <button type="submit">Search</button>
   </div>
+  <p class="simple-hint">
+    <label for="sort">Order</label>
+    <select id="sort" name="sort">
+      {% for value, label in sorts %}<option value="{{ value }}"{% if value == (sort or 'relevance') %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </p>
   <p class="simple-hint">Searches by words and by meaning. <a href="{{ filters_url }}">All filters</a></p>
 </form>
 
@@ -30,7 +36,7 @@
       {% set link = h.url|safe_url %}
       {% if link %}<a href="{{ link }}" rel="noopener noreferrer" target="_blank">{{ h.title }}</a>{% else %}{{ h.title }}{% endif %}
     </h2>
-    <p class="company">{{ h.employer }} · {{ h.where }}</p>
+    <p class="company">{{ h.employer }} · {{ h.where }} · posted {{ h.posted }}</p>
     <dl class="facts">
       <div><dt>Work mode</dt><dd>{{ h.work_mode|human }}</dd></div>
       <div><dt>Remote from Switzerland</dt><dd>{{ h.remote_from_switzerland|human }}</dd></div>

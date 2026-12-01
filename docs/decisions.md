@@ -776,3 +776,19 @@ Newest at the bottom.
   hosts still burst together); dropping Workday (loses major Swiss
   employers).
 
+## 2026-12-01: Sort search results by posting date, as an option
+- **What:** `jobfacts search --sort newest` (also `sort=newest` in the API and on the
+  web pages) orders the same matches by posting date, newest first. The posting date is
+  `LEAST(COALESCE(posted_at, first_seen_at), first_seen_at)`: the employer's publication date,
+  the first-seen date when it is missing, never later than first seen. The default stays
+  `relevance`, whose ties now go to the posting date instead of the first-seen date. In hybrid
+  mode the two candidate lists are still chosen by relevance; only the fused candidates are then
+  reordered. Results show `posted`; `first_seen` and `--new-days` are unchanged.
+- **Why:** the first-seen date is wrong for postings that already existed when a board was added:
+  they all look new on the day of the first collection. The employer's own date is the better
+  answer to "what was published recently". Relevance stays the default because with a query the
+  best match matters more than the date. Choosing the candidates by relevance keeps the set of
+  results the same with both orders and keeps the 200-per-list cut meaningful.
+- **Rejected:** using the first-seen date only (the wrong date for old postings on a new board);
+  making `newest` the default with a query (buries the best match); ordering by the raw
+  `posted_at` without the cap (a future or bumped date would put a posting first for ever).

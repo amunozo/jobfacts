@@ -30,6 +30,7 @@ REMOTE_ALLOWED = ["allowed"]
 REMOTE_UNCLEAR = ["allowed", "unclear", "not_stated"]
 WORK_MODES = [v for v in FIELDS["work_mode"].values if v != "not_stated"]
 MODES = ["words", "meaning", "hybrid"]
+SORTS = ("relevance", "newest")
 TOP_PER_LIST = 200  # hybrid: each list contributes its best 200 postings to the fusion
 RRF_K = 60
 # Model id -> lowest cosine similarity a posting needs to enter the meaning list. Measured for
@@ -49,6 +50,11 @@ EVIDENCE_FIELDS = [
 
 
 log = logging.getLogger(__name__)
+
+# The posting date: the employer's publication date, `first_seen_at` when it is missing, and
+# never later than `first_seen_at` (a posting cannot be newer than the day we first saw it; this
+# also guards against a future or bumped `posted_at`). Defined once; `--new-days` does not use it.
+POSTED = "LEAST(COALESCE(p.posted_at, p.first_seen_at), p.first_seen_at)"
 
 
 class SearchError(ValueError):
@@ -83,8 +89,11 @@ class Filters:
     limit: int = 20
     mode: str = "words"  # words | meaning | hybrid
     model: str = ""  # embedding model id (posting_embeddings.model), for meaning and hybrid
+    sort: str = "relevance"  # relevance | newest (posting date, newest first)
 
     def validate(self) -> None:
+        if self.sort not in SORTS:
+            raise SearchError(f"unknown sort {self.sort!r}; allowed: {list(SORTS)}")
         if self.mode not in MODES:
             raise SearchError(f"unknown mode {self.mode!r}; allowed: {MODES}")
         if self.mode != "words" and not self.query.strip():
@@ -165,7 +174,9 @@ def build(
     Pure: no database access. Mode `words` ranks by full-text rank and keeps only postings that
     match the query words; mode `meaning` needs the query's embedding (`query_vector`) and ranks
     the postings that have a stored vector for `f.model` by cosine similarity. Every filter
-    applies in both. `top` adds a LIMIT (hybrid takes the best 200 of each list). Without it
+    applies in both. `sort` only changes the order: `newest` orders by the posting date (`POSTED`)
+    instead of by rank, over the same matches. `top` adds a LIMIT (hybrid takes the best 200 of
+    each list, always built with sort `relevance`). Without it
     there is no LIMIT: `search` groups duplicates first and then applies the limit to the groups.
     Hybrid is built by `search` from one query of each mode.
     """
@@ -214,18 +225,20 @@ def build(
         if f.model in MIN_SIMILARITY:
             where.append("1 - (emb.embedding <=> %(qvec)s::vector) >= %(min_sim)s")
             params["min_sim"] = MIN_SIMILARITY[f.model]
-        order = "rank DESC, p.first_seen_at DESC, p.id"
+        order = f"rank DESC, {POSTED} DESC, p.id"
     elif f.query.strip():
         where.append("p.search_tsv @@ websearch_to_tsquery('simple', %(query)s)")
         rank = "ts_rank(p.search_tsv, websearch_to_tsquery('simple', %(query)s))"
         params["query"] = f.query
-        order = "rank DESC, p.first_seen_at DESC, p.id"
+        order = f"rank DESC, {POSTED} DESC, p.id"
     else:
-        order = "p.first_seen_at DESC, p.id"
+        order = f"{POSTED} DESC, p.id"
+    if f.sort == "newest":
+        order = f"{POSTED} DESC, p.id"
 
     columns = (
-        "p.id, p.employer_id, p.title, emp.name, p.url, p.first_seen_at, x.office_cantons, "
-        "x.office_places, "
+        "p.id, p.employer_id, p.title, emp.name, p.url, p.first_seen_at, "
+        f"{POSTED} AS posted_at_effective, x.office_cantons, x.office_places, "
         "x.work_mode, x.remote_from_switzerland, x.german, x.french, x.seniority, x.contract_type, "
         f"p.location_raw, {rank} AS rank"
     )
@@ -254,6 +267,7 @@ class Hit:
     employer: str
     url: str
     first_seen: str
+    posted: str  # the posting date (`POSTED`), YYYY-MM-DD
     cantons: list[str]
     places: list[str]
     work_mode: str
@@ -282,6 +296,7 @@ class Hit:
             "employer": self.employer,
             "url": self.url,
             "first_seen": self.first_seen,
+            "posted": self.posted,
             "office_cantons": self.cantons,
             "office_places": self.places,
             "work_mode": self.work_mode,
@@ -326,14 +341,23 @@ def rrf(rankings: list[list[int]], k: int = RRF_K) -> list[tuple[int, float]]:
 
 
 def _hybrid_rows(conn: psycopg.Connection, f: Filters, query_vector: list[float]) -> list[dict]:
-    """Fuse the best 200 postings of the words list and of the meaning list (same filters)."""
+    """Fuse the best 200 postings of the words list and of the meaning list (same filters). The
+    lists are always chosen by relevance; `f.sort` only orders the fused candidates. Equal fused
+    scores go to the newer posting date, then the lower id."""
+    by_relevance = replace(f, sort="relevance")
     lists = [
-        _rows(conn, *build(replace(f, mode="words"), top=TOP_PER_LIST)),
-        _rows(conn, *build(replace(f, mode="meaning"), query_vector, top=TOP_PER_LIST)),
+        _rows(conn, *build(replace(by_relevance, mode="words"), top=TOP_PER_LIST)),
+        _rows(conn, *build(replace(by_relevance, mode="meaning"), query_vector, top=TOP_PER_LIST)),
     ]
     by_id = {row["id"]: row for rows in lists for row in rows}
     fused = rrf([[row["id"] for row in rows] for rows in lists])
-    return [{**by_id[i], "rank": score} for i, score in fused]
+    rows = [{**by_id[i], "rank": score} for i, score in fused]
+    # Python's sort is stable: sort by the lesser keys first.
+    rows.sort(key=lambda row: row["id"])
+    rows.sort(key=lambda row: row["posted_at_effective"], reverse=True)
+    if f.sort == "relevance":
+        rows.sort(key=lambda row: row["rank"], reverse=True)
+    return rows
 
 
 def search(
@@ -345,7 +369,7 @@ def search(
     """Run the search. Returns (hits, total number of matching jobs before the limit).
 
     Postings of the same employer with the same normalised title are one job (see
-    `grouping`): the best-ranked matching posting is shown and the others are its
+    `grouping`): the first matching posting in the chosen order is shown and the others are its
     `duplicates`. The total and the limit count jobs, not postings. Modes `meaning` and
     `hybrid` need `query_vector`, the embedding of the query made with model `f.model`.
     """
@@ -371,6 +395,7 @@ def search(
                 row["name"],
                 row["url"],
                 row["first_seen_at"].date().isoformat(),
+                row["posted_at_effective"].date().isoformat(),
                 row["office_cantons"] or [],
                 row["office_places"] or [],
                 row["work_mode"],
@@ -413,7 +438,7 @@ def format_table(
         lines.append(f"{i}. {_cut(h.title, 90)}  ({h.employer})")
         lines.append(
             f"   {_cut(h.where, 60)} | {h.work_mode} | de: {h.german} | fr: {h.french} "
-            f"| {h.seniority} | seen {h.first_seen}"
+            f"| {h.seniority} | posted {h.posted}"
         )
         flag = "  [check language first]" if UNCLEAR_LEVEL in (h.german, h.french) else ""
         lines.append(f"   {h.url}{flag}")

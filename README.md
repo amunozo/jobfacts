@@ -52,7 +52,7 @@ flowchart LR
 ## What works today
 
 - **Collection.** Reads the official public job-board APIs and feeds of about
-  188 employers (189 boards): Greenhouse, Lever, Ashby, SmartRecruiters,
+  202 employers (203 boards): Greenhouse, Lever, Ashby, SmartRecruiters,
   Recruitee, Workable, Personio, Teamtailor and Workday (sitemap and
   structured data only). Postings go into PostgreSQL; postings that disappear
   are marked closed. Postings of a removed board are closed at the next run.
@@ -73,7 +73,9 @@ flowchart LR
   about a third of the cost.
 - **Search.** `jobfacts search` combines PostgreSQL full-text search with
   filters (canton, remote from Switzerland, maximum German level, no
-  fixed-term) and groups duplicate postings. See `docs/search.md`.
+  fixed-term) and groups duplicate postings. `--sort newest` (or `sort=newest`
+  on the web pages and the API) orders the same matches by posting date, the
+  employer's publication date when there is one. See `docs/search.md`.
 - **Search by meaning.** Relevant postings are
   embedded with Mistral `mistral-embed` (first 6,000 characters) into
   pgvector. `jobfacts search` by default fuses the full-text ranking and the
@@ -215,7 +217,7 @@ API key; relevance and extraction need `TYPESAFE_API_KEY`.
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
-About 940 tests (943 as of 24 November 2026); the database tests use the compose database and are skipped
+About 970 tests (970 as of 1 December 2026); the database tests use the compose database and are skipped
 locally when it is not running. GitHub Actions runs the same checks, with a
 PostgreSQL service, on every push and pull request; there the database tests
 fail instead of being skipped. A last step runs the accuracy gate

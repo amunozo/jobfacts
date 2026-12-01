@@ -54,6 +54,7 @@ LEVELS = [
 WORK_MODE_CHOICES = search.WORK_MODES
 RUNS_SHOWN = 30
 ZURICH = ZoneInfo("Europe/Zurich")
+SORT_CHOICES = [("relevance", "Most relevant"), ("newest", "Newest first")]
 SENIORITY_CHOICES = [v for v in SENIORITY_VALUES if v != "not_stated"]
 
 ConnectionSource = Callable[[], contextlib.AbstractContextManager[psycopg.Connection]]
@@ -165,6 +166,7 @@ def form_values(items: list[tuple[str, str]]) -> dict:
         "seniority": many("seniority"),
         "no_fixed_term": one("no_fixed_term").lower() in params.TRUE,
         "new_days": one("new_days"),
+        "sort": one("sort"),
     }
 
 
@@ -312,6 +314,7 @@ def create_app(
             "work_modes": WORK_MODE_CHOICES,
             "seniorities": SENIORITY_CHOICES,
             "levels": LEVELS,
+            "sorts": SORT_CHOICES,
             "labels": EVIDENCE_LABELS,
             "selected": {},
             "result": None,
@@ -337,31 +340,42 @@ def create_app(
     @app.get("/search", response_class=HTMLResponse)
     def simple_page(request: Request):
         """A search box only. Without a query nothing is searched; with one, the same search
-        as the main page runs with no filters. Only `query` is accepted here."""
+        as the main page runs with no filters. Only `query` and `sort` are accepted here."""
         items = request.query_params.multi_items()
         query = " ".join(v for k, v in items if k == "query").strip()
+        sort = next((v.strip() for k, v in reversed(items) if k == "sort"), "")
         context = {
+            "sorts": SORT_CHOICES,
+            "sort": sort,
             "labels": EVIDENCE_LABELS,
             "query": query,
             "searched": bool(query),
             "result": None,
             "error": None,
-            "filters_url": "/?" + urlencode([("query", query)]) if query else "/",
+            "filters_url": "/?" + urlencode([("query", query)] + ([("sort", sort)] if sort else []))
+            if query
+            else "/",
             "more_url": None,
         }
         status = 200
-        unknown = sorted({k for k, _ in items if k != "query"})
+        unknown = sorted({k for k, _ in items if k not in ("query", "sort")})
         if unknown:
             status = 400
-            context["error"] = f"unknown parameter '{unknown[0]}'; this page takes only 'query'"
+            context["error"] = (
+                f"unknown parameter '{unknown[0]}'; this page takes only 'query' and 'sort'"
+            )
         elif query:
             try:
                 # Search exactly the text the page shows, not the request's last `query` value.
-                parsed, result = run_search(request, evidence=True, items=[("query", query)])
+                parsed, result = run_search(
+                    request, evidence=True, items=[("query", query), ("sort", sort)]
+                )
                 context["result"] = result
                 limit = parsed.filters.limit
                 if result.total > len(result.hits) and limit < params.MAX_LIMIT:
                     more = [("query", query), ("limit", str(min(limit * 2, params.MAX_LIMIT)))]
+                    if sort:
+                        more.insert(1, ("sort", sort))
                     context["more_url"] = "/?" + urlencode(more)
             except search.SearchError as error:
                 status = 502 if isinstance(error, search.EmbedError) else 400

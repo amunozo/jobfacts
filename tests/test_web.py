@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from jobfacts import cli, search
 from jobfacts.web import app as webapp
 from jobfacts.web import params
-from test_search import QueryEmbedder, Seed, cli_search, vectors
+from test_search import QueryEmbedder, Seed, cli_search, dated, vectors
 
 PASSWORD = "correct horse"  # invented for the tests
 
@@ -200,6 +200,7 @@ FILTER_CASES = [
         {"work_mode": "hybrid,remote", "seniority": "mid"},
     ),
     (["--new-days", "3", "--limit", "2"], {"new_days": "3", "limit": "2"}),
+    (["--sort", "newest"], {"sort": "newest"}),
 ]
 
 
@@ -307,6 +308,8 @@ def test_api_evidence_is_opt_in(conn, seed):
         {"new_days": "99999999999999999999"},
         {"query": "a\x00b", "mode": "words"},
         {"query": "a\x07b"},
+        {"sort": "bogus"},
+        {"sort": "oldest", "query": "x", "mode": "words"},
     ],
 )
 def test_invalid_filters_are_400_with_the_message(conn, query):
@@ -654,3 +657,98 @@ def test_simple_page_offers_more_results_on_the_filters_page(conn, seed):
     client = make_client(conn, QueryEmbedder(error=RuntimeError("down")))
     html = client.get("/search", params={"query": "data"}, headers=basic()).text
     assert "showing 20" in html and 'href="/?query=data&amp;limit=40"' in html
+
+
+# ---------- sorting by posting date ----------
+
+
+def _strong_old_and_weak_new(conn, seed):
+    """A strong word match published long ago and a weak one published recently."""
+    dated(conn, seed.add(title="strong", desc="unicorn " * 5), "2026-11-01", "2026-02-01")
+    dated(conn, seed.add(title="weak", desc="unicorn"), "2026-10-01", "2026-09-01")
+
+
+@pytest.mark.db
+def test_api_sort_newest_orders_by_posting_date_and_relevance_is_the_default(conn, seed):
+    _strong_old_and_weak_new(conn, seed)
+    client = make_client(conn)
+
+    def results(**extra):
+        query = {"query": "unicorn", "mode": "words", **extra}
+        r = client.get("/api/search", params=query, headers=basic())
+        assert r.status_code == 200
+        return [(x["title"], x["posted"]) for x in r.json()["results"]]
+
+    by_rank = [("strong", "2026-02-01"), ("weak", "2026-09-01")]
+    assert results() == by_rank
+    assert results(sort="relevance") == by_rank
+    assert results(sort="newest") == by_rank[::-1]
+
+
+@pytest.mark.db
+def test_api_sort_is_kept_when_hybrid_falls_back_to_words(conn, seed):
+    _strong_old_and_weak_new(conn, seed)
+    fake = QueryEmbedder(error=RuntimeError("down"))
+    r = make_client(conn, fake).get(
+        "/api/search", params={"query": "unicorn", "sort": "newest"}, headers=basic()
+    )
+    body = r.json()
+    assert r.status_code == 200 and body["mode_used"] == "words"
+    assert [x["title"] for x in body["results"]] == ["weak", "strong"]
+
+
+def test_params_read_sort_with_relevance_as_the_default():
+    assert params.parse([]).filters.sort == "relevance"
+    assert params.parse([("sort", "")]).filters.sort == "relevance"  # empty = not set
+    assert params.parse([("sort", "newest")]).filters.sort == "newest"
+    assert params.parse([("sort", " relevance ")]).filters.sort == "relevance"
+
+
+SORT_SELECT = re.compile(r'<select[^>]*\bname="sort"')
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("path", ["/", "/search"])
+def test_pages_sort_newest_keeps_the_choice_and_show_the_posting_date(conn, seed, path):
+    _strong_old_and_weak_new(conn, seed)
+    client = make_client(conn, QueryEmbedder(error=RuntimeError("down")))
+    r = client.get(path, params={"query": "unicorn", "sort": "newest"}, headers=basic())
+    assert r.status_code == 200
+    html = r.text
+    assert SORT_SELECT.search(html)
+    assert "Most relevant" in html and "Newest first" in html
+    assert 'value="newest" selected' in html and 'value="relevance" selected' not in html
+    assert html.index(">weak<") < html.index(">strong<")
+    assert "posted 2026-09-01" in html and "posted 2026-02-01" in html
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("path", ["/", "/search"])
+def test_pages_default_to_relevance(conn, seed, path):
+    _strong_old_and_weak_new(conn, seed)
+    client = make_client(conn, QueryEmbedder(error=RuntimeError("down")))
+    html = client.get(path, params={"query": "unicorn"}, headers=basic()).text
+    assert SORT_SELECT.search(html) and 'value="newest" selected' not in html
+    assert html.index(">strong<") < html.index(">weak<")
+
+
+def test_simple_page_without_a_query_offers_the_sort_choice():
+    html = make_client(None).get("/search", headers=basic()).text
+    assert SORT_SELECT.search(html) and 'value="newest"' in html
+
+
+@pytest.mark.db
+def test_simple_page_links_keep_the_sort(conn, seed):
+    for i in range(21):
+        seed.add(title=f"data role {i}")
+    client = make_client(conn, QueryEmbedder(error=RuntimeError("down")))
+    html = client.get("/search", params={"query": "data", "sort": "newest"}, headers=basic()).text
+    assert 'href="/?query=data&amp;sort=newest&amp;limit=40"' in html  # show more
+    assert 'href="/?query=data&amp;sort=newest"' in html  # all filters
+
+
+def test_simple_page_refuses_an_unknown_sort():
+    r = make_client(None, QueryEmbedder()).get(
+        "/search", params={"query": "data", "sort": "bogus"}, headers=basic()
+    )
+    assert r.status_code == 400 and "newest" in r.text

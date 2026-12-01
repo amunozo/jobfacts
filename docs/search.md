@@ -47,8 +47,21 @@ configuration (no stemming): postings are in English, German and French, and one
 language's stemmer would damage the other two. Consequence: exact word forms
 only ("model" does not match "models"). The query uses web-search syntax: several words
 mean AND, `"quoted phrase"`, `OR`, and `-word` to exclude. Title matches weigh more than
-description matches. Results are ordered by `ts_rank`; with no query, newest first
-(`first_seen_at`).
+description matches. Results are ordered by `ts_rank`, equal ranks by the posting date, newest
+first; with no query, by the posting date. `--sort newest` orders by the posting date instead
+(below).
+
+**Posting date.** The employer's publication date (`postings.posted_at`) when the board gives
+one, else the day we first saw the posting (`first_seen_at`), and never later than `first_seen_at`
+(a posting cannot be newer than the day we first saw it; this also guards against a future or
+bumped publication date). It is one SQL expression, `POSTED` in `search.py`. Each result shows it
+as `posted` (`--json`: `"posted"`, next to the unchanged `"first_seen"`). `--new-days` still
+counts from `first_seen_at`.
+
+**Sorting.** `--sort relevance` (default) is the order above. `--sort newest` keeps exactly the
+same matches (same filters, same similarity floor, same hybrid candidates) and orders them by the
+posting date, newest first, then by id. It works with every mode, with or without a query. Duplicates
+are grouped as before, so with `newest` the newest posting of a job is the one shown.
 
 ## Filters (all optional, combined with AND)
 
@@ -64,6 +77,7 @@ description matches. Results are ordered by `ts_rank`; with no query, newest fir
 | `--no-fixed-term` | Drop `contract_type = fixed_term`; `permanent`, `not_stated` (counted as permanent) and rows extracted before the field existed stay. |
 | `--seniority junior,mid` | Derived seniority is one of these. |
 | `--new-days N` | First seen in the last N days. |
+| `--sort relevance\|newest` | Order: `relevance` (default) or `newest` = by posting date, newest first. Same matches either way. |
 | `--limit N` | Jobs (groups) shown (default 20). The header gives the total number of groups. |
 | `--mode hybrid\|words\|meaning` | Ranking: `hybrid` (default), `words`, `meaning` (below). |
 | `--model mistral\|openai\|qwen` | Embedding model for `hybrid` and `meaning` (default `mistral`). |
@@ -93,11 +107,11 @@ $ jobfacts search "machine learning" --canton VD,GE --german-max intermediate --
 Showing the 2 closest of 14 candidates.
 
 1. Machine Learning Engineer  (Example AG)
-   Lausanne | hybrid | de: not_mentioned | fr: nice_to_have | mid | seen 2026-11-01
+   Lausanne | hybrid | de: not_mentioned | fr: nice_to_have | mid | posted 2026-11-01
    https://example.com/jobs/1
 
 2. Data Scientist NLP  (Beispiel SA)
-   Genève | onsite | de: required_intermediate | fr: required_fluent | senior | seen 2026-10-28
+   Genève | onsite | de: required_intermediate | fr: required_fluent | senior | posted 2026-10-28
    https://example.com/jobs/2
 ```
 
@@ -150,8 +164,9 @@ Matching an application to a board posting:
    Dates are Europe/Zurich dates.
 
 The posting that decides the outcome is the one search shows. Search groups postings of the same
-employer with the same `title_key`, orders them for an empty query by `first_seen_at DESC, id`,
-and the owner-view filters look at the shown posting only. So the matched posting's whole group
+employer with the same `title_key`. This check orders them by `first_seen_at DESC, id`; search
+itself orders an empty query by the posting date (see "Posting date" above), which is the same order
+unless a group's postings differ in their publication dates. The check was not changed, and the owner-view filters look at the shown posting only. So the matched posting's whole group
 is checked, and the group is judged by its first posting (in that order) that reaches the filters
 (relevant, extracted); a group-mate with other facts can decide the result. If no group member
 gets that far, the furthest failure is reported. When title matching finds postings with
@@ -258,7 +273,11 @@ queries get no meaning results; recall@20 on past applications is unchanged). Mo
 entry have no floor until one is measured. The floor does not shrink the count for real queries
 (about 180 candidates), which is why it is called candidates, not matches. `meaning-eval` applies
 the same floor, so its numbers match what search does. `--mode words` is the full-text search above,
-unchanged, and never calls an API. Every filter applies in all modes; grouping of duplicates and
+unchanged, and never calls an API. With `--sort newest` in hybrid, the two candidate lists
+(best 200 by words, best 200 by meaning) are still chosen by relevance, so the set of candidates
+and each `rank` (the RRF score) are the same; only the fused candidates are then ordered by the
+posting date. With `--sort relevance`, equal fused scores are ordered by the posting date, newest
+first, then by id. Every filter applies in all modes; grouping of duplicates and
 `--json` work as before (`rank` is the similarity, the RRF score or the text rank).
 
 **Fallback.** If the query cannot be embedded (no API key, network error, API error after the

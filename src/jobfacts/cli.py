@@ -6,7 +6,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from jobfacts import db, embed
+from jobfacts import db, embed, search
 from jobfacts.collect.run import collect
 from jobfacts.testset import HOLDOUT_SEED
 
@@ -33,6 +33,7 @@ def _search(conn, args) -> int:
         seniority=_csv(args.seniority),
         new_days=args.new_days,
         limit=args.limit,
+        sort=args.sort,
     )
     try:
         result = search.run(conn, filters, args.mode, args.model, evidence=args.evidence)
@@ -314,6 +315,12 @@ def main(argv: list[str] | None = None) -> int:
     sea.add_argument("--seniority", help="comma-separated, e.g. junior,mid")
     sea.add_argument("--new-days", type=int, help="first seen in the last N days")
     sea.add_argument("--limit", type=int, default=20)
+    sea.add_argument(
+        "--sort",
+        choices=search.SORTS,
+        default="relevance",
+        help="relevance (default) or newest = by posting date, newest first (same matches)",
+    )
     sea.add_argument(
         "--mode",
         choices=["words", "meaning", "hybrid"],

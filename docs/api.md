@@ -63,7 +63,7 @@ The filters of `jobfacts search` as URL parameters (see `docs/search.md` for wha
 
 | Parameter | Meaning |
 |---|---|
-| `query` | words; at most 500 characters. Empty = the plain filter list, newest first |
+| `query` | words; at most 500 characters. Empty = the plain filter list, newest posting date first |
 | `canton` | codes, repeated or with commas: `canton=ZH&canton=VD` or `canton=ZH,VD` |
 | `remote`, `remote_unclear` | `1`/`true`/`on` or `0`/`false`/empty |
 | `work_mode`, `seniority` | lists like `canton` |
@@ -71,8 +71,14 @@ The filters of `jobfacts search` as URL parameters (see `docs/search.md` for wha
 | `show_unclear_language`, `no_fixed_term` | flags |
 | `new_days` | first seen in the last N days |
 | `limit` | 1 to 100 (default 20) |
+| `sort` | `relevance` (default; empty also means relevance) or `newest` (by posting date, newest first; same matches) |
 | `mode` | `words`, `meaning` or `hybrid` (default: hybrid) |
 | `evidence` | flag: add the supporting sentences to each result |
+
+Each result has `posted`, the posting date (`YYYY-MM-DD`): the employer's publication date, or the
+first-seen date when there is none, and never later than the first-seen date (`docs/search.md`).
+`first_seen` is unchanged. In hybrid mode `sort=newest` still picks the candidates by relevance and
+only then orders them by posting date.
 
 The answer is the object of `jobfacts search --json` with two more keys:
 
@@ -97,15 +103,16 @@ was asked for and the query cannot be embedded; 503 when the database is not rea
 
 The search page: the same filters as a form, and the results with title, company, place,
 work mode, remote status, German and French requirement, seniority, contract, first-seen date,
-a link to the original posting and the supporting quotes of each fact (in a closed `<details>`
+the posting date (`posted YYYY-MM-DD`), a link to the original posting and the supporting quotes of each fact (in a closed `<details>`
 element). It shows the mode used and every warning. The form is a plain HTML form that sends
 a `GET` request, so the page works without JavaScript and every search has a URL that can be
-bookmarked.
+bookmarked. A selector chooses the order, "Most relevant" or "Newest first" (the `sort`
+parameter).
 
 ### `GET /search`
 
 The simple page: one query box and the results, no filters. Without a query
-nothing is searched. It accepts only `query` (any other parameter is a 400)
+nothing is searched. It accepts only `query` and `sort` (any other parameter is a 400)
 and runs the same search as `/` with every filter at its default. "All
 filters" and "Show more" lead to `/` with the query kept.
 

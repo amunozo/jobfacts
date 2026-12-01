@@ -1008,13 +1008,6 @@ ats = "personio"
 board_id = "liom"
 
 [[employer]]
-name = "Salesforce"
-ats = "workday"
-board_id = "salesforce"
-wd = "wd12"
-site = "external_career_site"
-
-[[employer]]
 name = "Wonderful"
 ats = "ashby"
 board_id = "wonderful"
@@ -1033,13 +1026,6 @@ board_id = "3y-health"
 name = "Ruby Labs"
 ats = "ashby"
 board_id = "ruby-labs"
-
-[[employer]]
-name = "Hewlett Packard Enterprise"
-ats = "workday"
-board_id = "hpe"
-wd = "wd5"
-site = "WFMathpe"
 
 [[employer]]
 name = "Fundamental"

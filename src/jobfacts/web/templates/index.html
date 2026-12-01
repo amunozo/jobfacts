@@ -47,8 +47,14 @@
   </fieldset>
 
   <div class="field">
-    <label for="new_days">Posted within (days)</label>
+    <label for="new_days">First seen within (days)</label>
     <input id="new_days" name="new_days" type="number" min="0" inputmode="numeric" value="{{ selected.new_days }}">
+  </div>
+  <div class="field">
+    <label for="sort">Order</label>
+    <select id="sort" name="sort">
+      {% for value, label in sorts %}<option value="{{ value }}"{% if value == (selected.sort or 'relevance') %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
   </div>
   <div class="field">
     <span class="label">Contract</span>
@@ -82,7 +88,7 @@
       {% set link = h.url|safe_url %}
       {% if link %}<a href="{{ link }}" rel="noopener noreferrer" target="_blank">{{ h.title }}</a>{% else %}{{ h.title }}{% endif %}
     </h2>
-    <p class="company">{{ h.employer }}</p>
+    <p class="company">{{ h.employer }} · posted {{ h.posted }}</p>
     <dl class="facts">
       <div><dt>Place</dt><dd>{{ h.where }}</dd></div>
       <div><dt>Work mode</dt><dd>{{ h.work_mode|human }}</dd></div>

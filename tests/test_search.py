@@ -14,7 +14,7 @@ from jobfacts.search import Filters, SearchError, build
 def test_builder_always_restricts_to_open_board_postings():
     sql, params = build(Filters())
     assert "p.closed_at IS NULL" in sql and "p.origin = 'board'" in sql
-    assert "ORDER BY p.first_seen_at DESC" in sql
+    assert "posted_at" in sql.rsplit("ORDER BY", 1)[1]  # ordered by the posting date
     assert params["rel_model"] == jev.MODEL and "query" not in params
 
 
@@ -151,6 +151,20 @@ def ids(conn, **kw):
     hits, total = search.search(conn, Filters(**kw))
     assert total == len(hits)
     return {h.title for h in hits}
+
+
+def dated(conn, pid, first_seen, posted=None):
+    """Set first_seen_at and posted_at to ISO dates (noon UTC, the same date in any zone)."""
+    conn.execute(
+        "UPDATE postings SET first_seen_at = %s::timestamptz, posted_at = %s::timestamptz "
+        "WHERE id = %s",
+        (f"{first_seen} 12:00+00", f"{posted} 12:00+00" if posted else None, pid),
+    )
+
+
+def titles(conn, query_vector=None, **kw):
+    hits, _ = search.search(conn, Filters(**kw), query_vector=query_vector)
+    return [h.title for h in hits]
 
 
 @pytest.fixture
@@ -879,3 +893,237 @@ def test_the_command_line_words_the_hybrid_count_as_candidates(conn, seed, monke
         conn, monkeypatch, capsys, QueryEmbedder(), "anything", "--limit", "1"
     )
     assert code == 0 and out.startswith("Showing the 1 closest of 2 candidates.")
+
+
+# ---------- sorting by posting date ----------
+# The posting date is the employer's publication date (posted_at), first_seen_at when it is
+# missing, and never later than first_seen_at.
+
+
+@pytest.mark.db
+def test_posted_is_the_publication_date_capped_at_first_seen(conn, seed):
+    dated(conn, seed.add(title="published"), "2026-06-01", posted="2026-03-15")
+    dated(conn, seed.add(title="no date"), "2026-06-02")
+    dated(conn, seed.add(title="bumped"), "2026-06-03", posted="2026-09-30")
+    hits, _ = search.search(conn, Filters())
+    got = {h.title: (h.posted, h.first_seen) for h in hits}
+    assert got == {
+        "published": ("2026-03-15", "2026-06-01"),
+        "no date": ("2026-06-02", "2026-06-02"),
+        "bumped": ("2026-06-03", "2026-06-03"),
+    }
+    for h in hits:
+        d = h.as_dict()
+        assert d["posted"] == h.posted and d["first_seen"] == h.first_seen
+
+
+@pytest.mark.db
+def test_new_days_still_counts_from_first_seen(conn, seed):
+    pid = seed.add(title="old ad, new to us", days_old=1)
+    conn.execute(
+        "UPDATE postings SET posted_at = first_seen_at - interval '100 days' WHERE id = %s",
+        (pid,),
+    )
+    assert ids(conn, new_days=5) == {"old ad, new to us"}
+    assert ids(conn, new_days=5, sort="newest") == {"old ad, new to us"}
+
+
+def test_sort_must_be_relevance_or_newest():
+    assert Filters().sort == "relevance"
+    with pytest.raises(SearchError, match="newest"):
+        Filters(sort="oldest").validate()
+    with pytest.raises(SearchError):
+        build(Filters(sort="date"))
+    for mode in search.MODES:
+        for query in ("", "x"):
+            if mode != "words" and not query:
+                continue  # meaning and hybrid need a query whatever the sort
+            for sort in ("relevance", "newest"):
+                Filters(query=query, mode=mode, model=MODEL, sort=sort).validate()
+
+
+@pytest.mark.db
+def test_no_query_orders_by_posting_date_not_by_first_seen(conn, seed):
+    dated(conn, seed.add(title="old ad"), "2026-11-30", posted="2026-01-10")
+    dated(conn, seed.add(title="fresh"), "2026-11-20", posted="2026-11-19")
+    dated(conn, seed.add(title="no date"), "2026-11-25")
+    expected = ["no date", "fresh", "old ad"]
+    assert titles(conn) == expected
+    assert titles(conn, sort="newest") == expected
+
+
+def _rank_and_date_case(conn, seed):
+    """One strong word match published long ago and four equal matches. The tie-break by
+    posting date and the one by first seen disagree; Twin A and Twin B share a posting date."""
+    out = {}
+    for title, desc, first_seen, posted in (
+        ("Strong match", "unicorn unicorn unicorn wrangler", "2026-11-01", "2026-01-01"),
+        ("Older ad", "unicorn wrangler", "2026-11-29", "2026-05-01"),
+        ("Newer ad", "unicorn wrangler", "2026-10-02", "2026-10-01"),
+        ("Twin A", "unicorn wrangler", "2026-08-02", "2026-08-01"),
+        ("Twin B", "unicorn wrangler", "2026-08-20", "2026-08-01"),
+        ("Gardener", "plants and flowers", "2026-11-30", "2026-11-30"),
+    ):
+        out[title] = seed.add(title=title, desc=desc)
+        dated(conn, out[title], first_seen, posted)
+    return out
+
+
+BY_RELEVANCE = ["Strong match", "Newer ad", "Twin A", "Twin B", "Older ad"]
+BY_DATE = ["Newer ad", "Twin A", "Twin B", "Older ad", "Strong match"]
+
+
+@pytest.mark.db
+def test_words_query_relevance_breaks_ties_by_posting_date_then_id(conn, seed):
+    _rank_and_date_case(conn, seed)
+    hits, _ = search.search(conn, Filters(query="unicorn"))
+    ranks = {h.title: h.rank for h in hits}
+    assert len({ranks[t] for t in BY_RELEVANCE[1:]}) == 1  # four equal ranks
+    assert ranks["Strong match"] > ranks["Older ad"]
+    assert [h.title for h in hits] == BY_RELEVANCE
+    assert titles(conn, query="unicorn", sort="relevance") == BY_RELEVANCE
+
+
+@pytest.mark.db
+def test_words_query_newest_keeps_the_matches_and_orders_by_date(conn, seed):
+    _rank_and_date_case(conn, seed)
+    assert set(titles(conn, query="unicorn")) == set(BY_DATE)
+    assert titles(conn, query="unicorn", sort="newest") == BY_DATE
+
+
+def _meaning(conn, **kw):
+    return titles(conn, [1.0, 0.0, 0.0], query="q", mode="meaning", model=MODEL, **kw)
+
+
+@pytest.mark.db
+def test_meaning_relevance_ties_and_newest_order(conn, seed, floor):
+    ids_ = _rank_and_date_case(conn, seed)
+    vecs = dict.fromkeys([ids_[t] for t in BY_RELEVANCE[1:]], EDGE)
+    vecs[ids_["Strong match"]] = NEAR
+    vecs[ids_["Gardener"]] = FAR  # newest of all, but below the floor
+    vectors(conn, vecs)
+    assert _meaning(conn) == BY_RELEVANCE
+    assert _meaning(conn, sort="newest") == BY_DATE  # the floor still removes "Gardener"
+
+
+def _hybrid(conn, query="unicorn wrangler", **kw):
+    f = Filters(query=query, mode="hybrid", model=MODEL, **kw)
+    return search.search(conn, f, query_vector=[1.0, 0.0, 0.0])
+
+
+@pytest.mark.db
+def test_hybrid_newest_has_the_same_candidates_and_rrf_ranks_in_date_order(conn, seed):
+    both = seed.add(title="both", desc="unicorn wrangler")
+    words = seed.add(title="words only", desc="unicorn unicorn wrangler")
+    meaning = seed.add(title="meaning only", desc="We herd horses.")
+    neither = seed.add(title="neither", desc="plants and flowers")
+    for pid, posted in ((both, "2026-02-01"), (words, "2026-11-01"), (meaning, "2026-07-01")):
+        dated(conn, pid, "2026-11-28", posted)
+    dated(conn, neither, "2026-11-30", "2026-11-30")
+    vectors(conn, {both: NEAR, meaning: EDGE})
+    relevance, total = _hybrid(conn)
+    newest, newest_total = _hybrid(conn, sort="newest")
+    assert relevance[0].title == "both" and total == newest_total == 3
+    assert [h.title for h in newest] == ["words only", "meaning only", "both"]
+    assert {h.id: h.rank for h in newest} == {h.id: h.rank for h in relevance}  # still RRF
+
+
+@pytest.mark.db
+def test_hybrid_newest_picks_the_candidate_lists_by_relevance(conn, seed, monkeypatch):
+    monkeypatch.setattr(search, "TOP_PER_LIST", 1)
+    rows = (
+        ("best words", "unicorn unicorn unicorn wrangler", None, "2026-01-01"),
+        ("weak words", "unicorn wrangler", None, "2026-11-01"),
+        ("best meaning", "horses", NEAR, "2026-02-01"),
+        ("weak meaning", "ponies", EDGE, "2026-11-02"),
+    )
+    vecs = {}
+    for title, desc, vec, posted in rows:
+        pid = seed.add(title=title, desc=desc)
+        dated(conn, pid, "2026-11-28", posted)
+        if vec:
+            vecs[pid] = vec
+    vectors(conn, vecs)
+    relevance, total = _hybrid(conn)
+    assert {h.title for h in relevance} == {"best words", "best meaning"} and total == 2
+    newest, total = _hybrid(conn, sort="newest")
+    assert [h.title for h in newest] == ["best meaning", "best words"] and total == 2
+
+
+@pytest.mark.db
+def test_hybrid_equal_fused_scores_are_ordered_newest_first_then_by_id(conn, seed):
+    rows = (  # words list: A, C; meaning list: B, D. A ties with B, C with D.
+        ("words first", "unicorn unicorn unicorn wrangler", None, "2026-03-01"),
+        ("meaning first", "horses", NEAR, "2026-09-01"),
+        ("words second", "unicorn wrangler", None, "2026-06-01"),
+        ("meaning second", "ponies", EDGE, "2026-06-01"),
+    )
+    vecs = {}
+    for title, desc, vec, posted in rows:
+        pid = seed.add(title=title, desc=desc)
+        dated(conn, pid, "2026-11-28", posted)
+        if vec:
+            vecs[pid] = vec
+    vectors(conn, vecs)
+    hits, _ = _hybrid(conn)
+    assert hits[0].rank == pytest.approx(1 / 61) and hits[1].rank == pytest.approx(1 / 61)
+    assert hits[2].rank == pytest.approx(1 / 62) and hits[3].rank == pytest.approx(1 / 62)
+    assert [h.title for h in hits] == [
+        "meaning first",
+        "words first",
+        "words second",
+        "meaning second",
+    ]
+
+
+@pytest.mark.db
+def test_newest_makes_the_newest_posting_of_a_job_its_representative(conn, seed):
+    strong = seed.add(title="Data Engineer", desc="unicorn " * 5)
+    weak = seed.add(title="data engineer (m/w/d)", desc="unicorn")
+    dated(conn, strong, "2026-11-01", "2026-02-01")
+    dated(conn, weak, "2026-11-01", "2026-10-01")
+    hits, total = search.search(conn, Filters(query="unicorn"))
+    assert total == 1 and hits[0].id == strong
+    assert [d["id"] for d in hits[0].duplicates] == [weak]
+    hits, total = search.search(conn, Filters(query="unicorn", sort="newest"))
+    assert total == 1 and hits[0].id == weak and hits[0].posted == "2026-10-01"
+    assert [d["id"] for d in hits[0].duplicates] == [strong]
+
+
+@pytest.mark.db
+def test_the_table_shows_the_posting_date(conn, seed):
+    dated(conn, seed.add(title="published"), "2026-06-01", posted="2026-03-15")
+    hits, total = search.search(conn, Filters())
+    text = search.format_table(hits, total)
+    assert "| posted 2026-03-15" in text and "seen 2026-06-01" not in text
+
+
+@pytest.mark.db
+def test_cli_sort_newest_and_an_invalid_sort(conn, seed, monkeypatch, capsys):
+    dated(conn, seed.add(title="strong", desc="unicorn " * 5), "2026-11-01", "2026-02-01")
+    dated(conn, seed.add(title="weak", desc="unicorn"), "2026-10-01", "2026-09-01")
+    fake = QueryEmbedder(error=RuntimeError("must not be called"))
+    argv = ["unicorn", "--mode", "words", "--json"]
+    code, out, _ = cli_search(conn, monkeypatch, capsys, fake, *argv)
+    results = json.loads(out)["results"]
+    assert code == 0 and [r["title"] for r in results] == ["strong", "weak"]
+    assert [r["posted"] for r in results] == ["2026-02-01", "2026-09-01"]
+    code, out, _ = cli_search(conn, monkeypatch, capsys, fake, *argv, "--sort", "newest")
+    assert code == 0 and [r["title"] for r in json.loads(out)["results"]] == ["weak", "strong"]
+    code, out, _ = cli_search(conn, monkeypatch, capsys, fake, *argv, "--sort", "relevance")
+    assert code == 0 and [r["title"] for r in json.loads(out)["results"]] == ["strong", "weak"]
+    try:  # argparse choices exit with 2; a SearchError returns 2: either is fine
+        code, _, err = cli_search(conn, monkeypatch, capsys, fake, *argv, "--sort", "bogus")
+    except SystemExit as exit_:
+        code, err = exit_.code, capsys.readouterr().err
+    assert code == 2 and "bogus" in err
+
+
+@pytest.mark.db
+def test_a_bumped_publication_date_does_not_move_a_posting_up(conn, seed):
+    """The cap applies to the order too: a `posted_at` later than `first_seen_at` counts as
+    `first_seen_at`, so it does not beat a posting that is really newer."""
+    dated(conn, seed.add(title="bumped"), "2026-06-01", posted="2026-09-30")
+    dated(conn, seed.add(title="newer"), "2026-06-05", posted="2026-06-04")
+    assert titles(conn) == ["newer", "bumped"]
+    assert titles(conn, sort="newest") == ["newer", "bumped"]
