@@ -810,3 +810,28 @@ Newest at the bottom.
   vectors would no longer match); making OpenRouter the only route (a second provider is only
   useful if the first one stays the default); switching only on 402 (any failure after the
   retries goes to the backup, as with the Jev backup).
+
+## 2026-12-05: Scout version 1 is a fixed pipeline, not a free agent (experimental)
+- **What:** for one private profile, code gathers the new postings that pass the profile's hard
+  filters; a chat model gives each a fit verdict (`strong`, `possible`, `no`) with one to four
+  sentence ids; code checks the answer and copies the quotes; the owner answers yes or no on
+  `/scout`. The model gets no tools and does not choose the next step. Limits per run: number
+  of postings, characters per posting, and a token budget. See `docs/scout.md`.
+- **Why:** the steps are testable without a model, the cost of a run is bounded before it
+  starts, and a verdict can be checked in seconds against its quotes. The yes / no answers give
+  a way to measure the scout before it is given more freedom.
+- **Rejected:** starting with a model that searches and browses on its own (cost and results
+  cannot be bounded or measured yet); model-written quotes (they can be invented); storing the
+  profile in the database or the repository (it is personal).
+
+## 2026-12-05: One chat interface for every scout provider
+- **What:** the scout calls Anthropic, DeepSeek, OpenRouter or any other endpoint through the
+  OpenAI chat format; the provider is chosen by which API key is set, or by
+  `JOBFACTS_SCOUT_PROVIDER`. The answer is asked for as JSON in the prompt and validated by
+  code, not through a provider's own JSON mode.
+- **Why:** switching provider is then a change of environment variables. JSON modes differ:
+  Anthropic's OpenAI-compatible endpoint rejects `response_format: json_object` and, on recent
+  models, a temperature below 1 (its documentation, read 5 December 2026), so the common
+  ground is "ask in the prompt, validate, ask once more".
+- **Rejected:** Anthropic's native API only (prompt caching would be available, but the provider
+  could not be switched by a key); a separate client per provider (more code for the same call).

@@ -59,6 +59,64 @@ def _search(conn, args) -> int:
     return 0
 
 
+def _scout_table(items: list[dict]) -> str:
+    if not items:
+        return "no items"
+    lines = []
+    for i in items:
+        title = " ".join(i["title"].split())
+        lines.append(
+            f"{i['fit']:<8} {i['decision'] or '-':<3} {i['posted']} {i['employer']} | "
+            f"{title} | {i['url']}"
+        )
+    return "\n".join(lines)
+
+
+def _scout(args) -> int:
+    """`jobfacts scout run|show`; `run --dry-run` needs no model and writes nothing."""
+    from jobfacts.scout import profile as scout_profile
+    from jobfacts.scout import providers, store
+
+    if args.action == "show":
+        with db.connect() as conn:
+            items = store.list_items(conn)
+        if not args.all:
+            items = [i for i in items if i["decision"] is None and i["fit"] != "no"]
+        print(_scout_table(items))
+        return 0
+    path = args.profile or scout_profile.path_from_env()
+    if path is None:
+        print(
+            f"error: pass --profile or set {scout_profile.ENV_VAR} to the profile file",
+            file=sys.stderr,
+        )
+        return 2
+    from jobfacts.scout.gather import gather
+    from jobfacts.scout.run import run_scout
+    from jobfacts.scout.triage import Triager, verdict_key
+
+    try:
+        profile = scout_profile.load(path)
+        if not args.dry_run:
+            provider, model, client = providers.from_env()
+    except (scout_profile.ProfileError, providers.ProviderError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    with db.connect() as conn:
+        if args.dry_run:
+            candidates = gather(conn, profile, verdict_key(profile), args.limit)
+            print(f"{len(candidates)} postings would be judged")
+            for c in candidates:
+                print(f"{c.hit.posted} {c.hit.employer} | {c.hit.title} | {c.hit.url}")
+            return 0
+        summary = run_scout(
+            conn, profile, Triager(client, model, provider.params), provider.name, args.limit
+        )
+    print(f"provider: {provider.name}, model: {model}")
+    print(summary.line())
+    return 1 if summary.candidates > 0 and summary.triaged == 0 else 0
+
+
 def _loopback(host: str) -> bool:
     import ipaddress
 
@@ -335,6 +393,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     sea.add_argument("--evidence", action="store_true", help="print supporting sentences")
     sea.add_argument("--json", action="store_true", help="print JSON for other programs")
+    sco = sub.add_parser("scout", help="judge new postings for a private profile (experimental)")
+    sco.add_argument("action", choices=["run", "show"])
+    sco.add_argument("--profile", type=Path, help="profile file (default: JOBFACTS_SCOUT_PROFILE)")
+    sco.add_argument("--limit", type=int, help="run: at most this many postings")
+    sco.add_argument(
+        "--dry-run", action="store_true", help="run: list the postings; no model, nothing written"
+    )
+    sco.add_argument("--all", action="store_true", help="show: also decided and not-a-fit items")
     srv = sub.add_parser("serve", help="the HTTP API and the private search page (docs/api.md)")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8000)
@@ -463,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
         return _silver(args)
     if args.command == "serve":
         return _serve(args)
+    if args.command == "scout":
+        return _scout(args)
     if args.command == "daily":
         from jobfacts.daily import run_daily
 

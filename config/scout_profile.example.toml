@@ -1,0 +1,26 @@
+# Example scout profile. The person below is invented.
+# Your real profile is private: keep it outside the repository (for example in private/, which
+# is git-ignored) and never commit it. Point JOBFACTS_SCOUT_PROFILE at it.
+
+summary = """
+Backend engineer with eight years of experience in Java and Go services for logistics
+software, who now wants to work on data pipelines for machine learning. Lives in Basel.
+Looks for a permanent role in data or ML engineering at a company with its own product, in
+the Basel area or remote from Switzerland, with at most three office days a week.
+Speaks German fluently and English well, French at a basic level only.
+Does not want: pure consulting, roles that are mostly management, on-call duty as the main
+task, or jobs that need fluent French.
+"""
+
+[filters]
+cantons = ["BS", "BL"]
+remote = true
+work_modes = ["hybrid", "remote"]
+french_max = "intermediate"
+no_fixed_term = true
+seniority = ["mid", "senior"]
+
+[run]
+new_days = 7
+max_postings = 20
+max_tokens = 300000

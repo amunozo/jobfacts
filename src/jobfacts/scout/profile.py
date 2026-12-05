@@ -1,0 +1,127 @@
+"""The scout's private profile: a TOML file with a free-text summary, hard filters and limits.
+
+The file is never stored in the database or printed; error messages name keys, never values.
+"""
+
+import os
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from jobfacts import search
+
+ENV_VAR = "JOBFACTS_SCOUT_PROFILE"
+MAX_SUMMARY_CHARS = 8000
+DEFAULT_NEW_DAYS = 7
+DEFAULT_MAX_POSTINGS = 20
+DEFAULT_MAX_TOKENS = 300_000
+
+_TOP_KEYS = {"summary", "filters", "run"}
+_LISTS = ("cantons", "work_modes", "seniority")
+_BOOLS = ("remote", "remote_unclear", "show_unclear_language", "no_fixed_term")
+_STRINGS = ("german_max", "french_max")
+_RUN_KEYS = {"new_days", "max_postings", "max_tokens"}
+
+
+class ProfileError(ValueError):
+    """The profile file is missing, unreadable or not valid. The message never holds its text."""
+
+
+@dataclass(frozen=True)
+class Profile:
+    summary: str
+    filters: search.Filters
+    new_days: int
+    max_postings: int
+    max_tokens: int
+
+
+def _table(data: Mapping, key: str) -> dict:
+    value = data.get(key, {})
+    if not isinstance(value, dict):
+        raise ProfileError(f"[{key}] must be a table")
+    return value
+
+
+def _integer(run: dict, key: str, default: int, low: int, high: int | None) -> int:
+    value = run.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ProfileError(f"run.{key} must be a whole number")
+    if value < low or (high is not None and value > high):
+        bound = f"between {low} and {high}" if high is not None else f"at least {low}"
+        raise ProfileError(f"run.{key} must be {bound}")
+    return value
+
+
+def _filters(table: dict) -> dict:
+    out: dict = {}
+    for key, value in table.items():
+        if key in _LISTS:
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ProfileError(f"filters.{key} must be a list of strings")
+        elif key in _BOOLS:
+            if not isinstance(value, bool):
+                raise ProfileError(f"filters.{key} must be true or false")
+        elif key in _STRINGS:
+            if not isinstance(value, str):
+                raise ProfileError(f"filters.{key} must be a string")
+        else:
+            raise ProfileError(f"unknown key filters.{key}")
+        out[key] = value
+    if "cantons" in out:
+        out["cantons"] = search.canton_codes(out["cantons"])
+    return out
+
+
+def parse(text: str) -> Profile:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        # The parser's message can quote a key; keep the file's text out of every message.
+        raise ProfileError("the profile is not valid TOML") from error
+    for key in data:
+        if key not in _TOP_KEYS:
+            raise ProfileError(f"unknown key {key}")
+    summary = data.get("summary")
+    if not isinstance(summary, str):
+        raise ProfileError("summary is required and must be a string")
+    summary = summary.strip()
+    if not summary:
+        raise ProfileError("summary must not be empty")
+    if len(summary) > MAX_SUMMARY_CHARS:
+        raise ProfileError(f"summary must be at most {MAX_SUMMARY_CHARS} characters")
+    run = _table(data, "run")
+    for key in run:
+        if key not in _RUN_KEYS:
+            raise ProfileError(f"unknown key run.{key}")
+    new_days = _integer(run, "new_days", DEFAULT_NEW_DAYS, 1, 365)
+    max_postings = _integer(run, "max_postings", DEFAULT_MAX_POSTINGS, 1, 100)
+    max_tokens = _integer(run, "max_tokens", DEFAULT_MAX_TOKENS, 1000, None)
+    filters = search.Filters(
+        mode="words",
+        sort="newest",
+        new_days=new_days,
+        limit=max_postings,
+        **_filters(_table(data, "filters")),
+    )
+    try:
+        filters.validate()
+    except search.SearchError as error:
+        raise ProfileError(f"filters: {error}") from error
+    return Profile(summary, filters, new_days, max_postings, max_tokens)
+
+
+def load(path) -> Profile:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise ProfileError(
+            f"cannot read the profile file {path} ({type(error).__name__})"
+        ) from error
+    return parse(text)
+
+
+def path_from_env(env: Mapping[str, str] = os.environ) -> Path | None:
+    value = (env.get(ENV_VAR) or "").strip()
+    return Path(value) if value else None

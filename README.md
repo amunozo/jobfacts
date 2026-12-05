@@ -191,6 +191,10 @@ longer texts.
 
 ## Not built yet
 
+- A measured scout. The scout (`docs/scout.md`, experimental) judges new postings for one
+  private profile with a chat model and shows the verdicts, with quotes, on `/scout` for a yes
+  or no. The code and its tests exist; it has run only against a stand-in model server with
+  invented postings, so nothing about it is measured yet.
 - Outside monitoring alerts (healthchecks.io dead-man switch and an uptime
   monitor for `/health` — the code is deployed, the external checks are not
   configured yet).
