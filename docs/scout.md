@@ -131,6 +131,27 @@ page press the buttons (cross-site request forgery). The server therefore refuse
 The yes / no answers are the start of an evaluation: after some weeks, the share of "strong"
 verdicts answered yes is the scout's measured precision.
 
+## Step 3: part of the daily run
+
+`jobfacts daily` gets a last step, `scout`. Without `JOBFACTS_SCOUT_PROFILE` it prints that the
+scout is off. With it, it runs one scout run. Like the embedding step, it never fails the daily
+run: a missing key, an unreadable profile or a provider error prints a warning and is recorded
+in the run's warnings.
+
+On the server the profile lives in a `private/` folder in the repository folder, mounted
+read-only into the containers; `private/` is git-ignored and kept out of the image. Create the
+folder yourself before the first start (`mkdir private`): if it is missing, Docker creates it
+as root and you could not write the profile into it.
+
+```
+# server .env
+ANTHROPIC_API_KEY=...
+JOBFACTS_SCOUT_PROFILE=/app/private/scout_profile.toml
+```
+
+After changing `.env` or the compose file, recreate the containers (`deploy/update.sh`, or
+`deploy/dc up -d`), so that the web app and the daily job see the new folder and variables.
+
 ## Not built
 
 - Exploration on the open web and proposing new employer boards (the first step that would be

@@ -3,6 +3,7 @@ import pytest
 from jobfacts import cli, daily, monitor
 
 REAL_EMBED_STEP = daily._embed
+REAL_SCOUT_STEP = daily._scout
 
 
 @pytest.fixture(autouse=True)
@@ -30,10 +31,12 @@ def fake_steps(monkeypatch, calls, fail=None):
                 totals.update(extracted=2, errors=0, cost=0.004)
             if name == "embed":
                 totals.update(embedded=5)
+            if name == "scout":
+                totals.update(scout=2)
 
         return step
 
-    for name in ("migrate", "collect", "relevance", "extract", "embed"):
+    for name in ("migrate", "collect", "relevance", "extract", "embed", "scout"):
         monkeypatch.setattr(daily, f"_{name}", make(name))
     monkeypatch.setattr(daily, "ensure_database", lambda: calls.append("db"))
     monkeypatch.setattr(daily, "open_postings", lambda conn: 10)
@@ -55,7 +58,7 @@ def test_order_and_summary(monkeypatch, capsys):
     calls = []
     fake_steps(monkeypatch, calls)
     assert daily.run_daily() == 0
-    assert calls == ["db", "migrate", "collect", "relevance", "extract", "embed"]
+    assert calls == ["db", "migrate", "collect", "relevance", "extract", "embed", "scout"]
     assert (
         "daily: 10 open postings (+3 new, 1 closed), 2 relevant newly scored, "
         "2 extracted, 5 embedded, 0 errors, $0.004" in capsys.readouterr().out
@@ -74,7 +77,7 @@ def test_skip_collect(monkeypatch):
     calls = []
     fake_steps(monkeypatch, calls)
     assert daily.run_daily(skip_collect=True) == 0
-    assert calls == ["db", "migrate", "relevance", "extract", "embed"]
+    assert calls == ["db", "migrate", "relevance", "extract", "embed", "scout"]
 
 
 def test_cli_flag(monkeypatch):
@@ -254,3 +257,89 @@ def test_embed_command_reports_the_backup_only_when_it_served_calls(
         assert cli.embed.backup_line(embedder) in out
     else:
         assert "OpenRouter" not in out
+
+
+# ---------- the scout step ----------
+
+
+def test_scout_step_is_off_without_the_variable(monkeypatch, capsys):
+    monkeypatch.delenv("JOBFACTS_SCOUT_PROFILE", raising=False)
+    conn = RecordingConn()
+    totals = {}
+    daily._scout(conn, totals)
+    assert "scout: off (JOBFACTS_SCOUT_PROFILE is not set)" in capsys.readouterr().out
+    assert totals == {} and conn.rolled_back == 0
+
+
+def test_scout_step_runs_and_reports(monkeypatch, capsys, tmp_path):
+    from jobfacts.scout import providers, run
+    from jobfacts.scout.run import Summary
+
+    path = tmp_path / "profile.toml"
+    path.write_text('summary = "Invented candidate."', encoding="utf-8")
+    monkeypatch.setenv("JOBFACTS_SCOUT_PROFILE", str(path))
+    provider = providers.PROVIDERS[1]
+    monkeypatch.setattr(providers, "from_env", lambda: (provider, "model-x", object()))
+    seen = {}
+
+    def fake_run(conn, profile, triager, provider_name, limit=None):
+        seen.update(summary=profile.summary, model=triager.model, params=triager.params)
+        seen["provider"] = provider_name
+        return Summary(1, 3, 2, 1, 100, 50, {"strong": 2})
+
+    monkeypatch.setattr(run, "run_scout", fake_run)
+    totals = {}
+    daily._scout(RecordingConn(), totals)
+    out = capsys.readouterr().out
+    assert "provider: deepseek, model: model-x" in out
+    assert "scout: 3 candidates, 2 verdicts (2 strong), 1 error, 150 tokens" in out
+    assert totals == {"scout": 2}
+    assert seen["provider"] == "deepseek" and seen["params"] == provider.params
+
+
+@pytest.mark.parametrize(
+    ("setup", "shown"),
+    [
+        ("no_file", "ProfileError: cannot read the profile file"),
+        ("no_key", "ProviderError: no chat provider"),
+        ("crash", "RuntimeError)"),
+    ],
+)
+def test_scout_step_never_fails_and_records_a_warning(monkeypatch, capsys, tmp_path, setup, shown):
+    from jobfacts.scout import providers, run
+
+    path = tmp_path / "profile.toml"
+    path.write_text('summary = "Private text that must not be printed."', encoding="utf-8")
+    monkeypatch.setenv("JOBFACTS_SCOUT_PROFILE", str(tmp_path / "missing.toml"))
+    if setup != "no_file":
+        monkeypatch.setenv("JOBFACTS_SCOUT_PROFILE", str(path))
+        monkeypatch.setattr(providers, "load_dotenv", lambda: None)
+        for name in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv("JOBFACTS_SCOUT_PROVIDER", raising=False)
+    if setup == "crash":
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "invented-key")
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("secret detail")
+
+        monkeypatch.setattr(run, "run_scout", boom)
+    conn = RecordingConn()
+    totals = {}
+    daily._scout(conn, totals)
+    out = capsys.readouterr().out
+    assert f"warning: scout skipped ({shown}" in out
+    assert "secret detail" not in out and "Private text" not in out and "invented-key" not in out
+    name = shown.split(":")[0].rstrip(")")
+    assert totals == {"warnings": [f"scout skipped ({name})"]}
+    assert conn.rolled_back == 1
+
+
+def test_a_failing_scout_does_not_fail_the_daily_run(monkeypatch, capsys, tmp_path):
+    calls = []
+    fake_steps(monkeypatch, calls)
+    monkeypatch.setattr(daily, "_scout", REAL_SCOUT_STEP)
+    monkeypatch.setenv("JOBFACTS_SCOUT_PROFILE", str(tmp_path / "missing.toml"))
+    assert daily.run_daily() == 0
+    out = capsys.readouterr().out
+    assert "warning: scout skipped (ProfileError" in out and "5 embedded" in out

@@ -1,4 +1,4 @@
-"""`jobfacts daily`: database up, migrate, collect, relevance, Jev extraction, embeddings."""
+"""`jobfacts daily`: database up, migrate, collect, relevance, Jev extraction, embeddings, scout."""
 
 import os
 import signal
@@ -147,6 +147,40 @@ def _embed(conn, totals: dict) -> None:
     totals["cost"] = totals.get("cost", 0.0) + summary.cost
 
 
+def _scout(conn, totals: dict) -> None:
+    """Judge the new postings for the private profile, if JOBFACTS_SCOUT_PROFILE is set. Never
+    fails the daily run (like `_embed`): any error prints a warning and is recorded in the
+    run's warnings. Only the profile and provider errors print their message; it names
+    variables and keys, never their values."""
+    from jobfacts.scout import profile as scout_profile
+    from jobfacts.scout import providers
+    from jobfacts.scout.run import run_scout
+    from jobfacts.scout.triage import Triager
+
+    path = scout_profile.path_from_env()
+    if path is None:
+        print(f"scout: off ({scout_profile.ENV_VAR} is not set)")
+        return
+    try:
+        profile = scout_profile.load(path)
+        provider, model, client = providers.from_env()
+        summary = run_scout(conn, profile, Triager(client, model, provider.params), provider.name)
+    except Exception as error:
+        conn.rollback()
+        name = type(error).__name__
+        detail = (
+            f": {error}"
+            if isinstance(error, scout_profile.ProfileError | providers.ProviderError)
+            else ""
+        )
+        print(f"warning: scout skipped ({name}{detail})")
+        totals.setdefault("warnings", []).append(f"scout skipped ({name})")
+        return
+    print(f"provider: {provider.name}, model: {model}")
+    print(summary.line())
+    totals["scout"] = summary.triaged
+
+
 def open_postings(conn) -> int:
     row = conn.execute(
         "SELECT count(*) FROM postings WHERE closed_at IS NULL AND origin = 'board'"
@@ -219,7 +253,12 @@ def _work(skip_collect: bool, totals: dict, state: dict) -> str:
             steps = [("migrate", _migrate)]
             if not skip_collect:
                 steps.append(("collect", _collect))
-            steps += [("relevance", _relevance), ("extract", _extract), ("embed", _embed)]
+            steps += [
+                ("relevance", _relevance),
+                ("extract", _extract),
+                ("embed", _embed),
+                ("scout", _scout),
+            ]
             for name, step in steps:
                 state["step"] = name
                 print(f"== {name}")

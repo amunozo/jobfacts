@@ -17,3 +17,6 @@ STUDY_GUIDE.md
 
 # Locust's console logs name the computer; the CSV files next to them are the result
 loadtest/results/*/*.log
+
+# The private scout profile (docs/scout.md)
+/private/

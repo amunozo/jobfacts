@@ -225,7 +225,7 @@ API key; relevance and extraction need `TYPESAFE_API_KEY`.
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
-About 1,000 tests (996 as of 1 December 2026); the database tests use the compose database and are skipped
+About 1,100 tests (1,123 as of 5 December 2026); the database tests use the compose database and are skipped
 locally when it is not running. GitHub Actions runs the same checks, with a
 PostgreSQL service, on every push and pull request; there the database tests
 fail instead of being skipped. A last step runs the accuracy gate

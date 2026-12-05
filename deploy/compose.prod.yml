@@ -24,6 +24,11 @@ x-app: &app
     DATABASE_URL: postgresql://jobfacts:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/jobfacts
     # There is no docker inside the container: `jobfacts daily` only waits for the database.
     JOBFACTS_NO_DB_START: "1"
+  # The folder `private/` in the project root holds the private scout profile.
+  # Set JOBFACTS_SCOUT_PROFILE=/app/private/scout_profile.toml in the server's .env to switch
+  # the scout on (docs/scout.md). Read-only: the app never writes there.
+  volumes:
+    - ./private:/app/private:ro
   logging: *logging
   # A tiny init process as PID 1: it forwards SIGTERM (`docker stop`, systemd) to Python, which
   # as PID 1 would otherwise ignore it, and it reaps child processes.
