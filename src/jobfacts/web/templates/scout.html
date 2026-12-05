@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}jobfacts: scout{% endblock %}
+{% macro item(i) %}
+<article class="hit scout-item">
+  <h2>{% if i.url|safe_url %}<a href="{{ i.url }}" rel="noopener noreferrer">{{ i.title }}</a>{% else %}{{ i.title }}{% endif %}
+    <span class="fit {{ i.fit }}">{{ i.fit }}</span></h2>
+  <p class="company">{{ i.employer }}{% if i.location_raw %} · {{ i.location_raw }}{% endif %} · posted {{ i.posted }}</p>
+  <p class="scout-summary">{{ i.summary }}</p>
+  {% for q in i.quotes %}<blockquote>{{ q }}</blockquote>{% endfor %}
+  {% if i.closed %}<p class="scout-note">posting closed</p>{% endif %}
+  {% if i.stale %}<p class="scout-note">posting text changed since this verdict</p>{% endif %}
+  <div class="scout-actions">
+    {% if i.decision is none %}
+    <form method="post" action="/scout/{{ i.id }}" class="inline"><button type="submit" class="small" name="decision" value="yes">Yes</button></form>
+    <form method="post" action="/scout/{{ i.id }}" class="inline"><button type="submit" class="small" name="decision" value="no">No</button></form>
+    {% else %}
+    <form method="post" action="/scout/{{ i.id }}" class="inline"><button type="submit" class="small" name="decision" value="clear">Undo</button></form>
+    {% endif %}
+  </div>
+</article>
+{% endmacro %}
+{% block content %}
+<h1 class="page-title">Scout</h1>
+<p class="summary">{{ run_line }}</p>
+
+<h2 class="group-title">To decide ({{ groups.to_decide|length }})</h2>
+{% for i in groups.to_decide %}{{ item(i) }}{% else %}<p class="empty">Nothing to decide.</p>{% endfor %}
+
+<h2 class="group-title">Yes ({{ groups.yes|length }})</h2>
+{% for i in groups.yes %}{{ item(i) }}{% else %}<p class="empty">None yet.</p>{% endfor %}
+
+<h2 class="group-title">No ({{ groups.no|length }})</h2>
+{% for i in groups.no %}{{ item(i) }}{% else %}<p class="empty">None yet.</p>{% endfor %}
+
+<details>
+  <summary>Not a fit ({{ groups.not_a_fit|length }})</summary>
+  {% for i in groups.not_a_fit %}{{ item(i) }}{% endfor %}
+</details>
+{% endblock %}

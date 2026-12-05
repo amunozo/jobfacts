@@ -1,5 +1,6 @@
 """The web app: `GET /health`, `GET /api/search` (JSON), `GET /` (the search page) and
-`GET /runs` (the table of daily runs).
+`GET /runs` (the table of daily runs), `GET /scout` and `POST /scout/{id}` (the scout's verdicts
+and the owner's yes or no).
 
 `create_app` takes the database connection source and the embedder as arguments, so tests
 use a throwaway schema and a fake embedder. HTTP Basic protects everything except /health.
@@ -13,20 +14,22 @@ import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import psycopg
 import psycopg.rows
 import psycopg_pool
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader
 from psycopg import errors as pg_errors
 
 from jobfacts import db, embed, locations, search
 from jobfacts.extract.spec import SENIORITY_VALUES
+from jobfacts.scout import store as scout_store
 from jobfacts.web import params
 
 log = logging.getLogger(__name__)
@@ -54,6 +57,9 @@ LEVELS = [
 WORK_MODE_CHOICES = search.WORK_MODES
 RUNS_SHOWN = 30
 ZURICH = ZoneInfo("Europe/Zurich")
+SCOUT_ITEMS_SHOWN = 200
+SCOUT_BODY_MAX = 1000  # bytes; the form sends one short field
+SCOUT_DECISIONS = {"yes": "yes", "no": "no", "clear": None}
 SORT_CHOICES = [("relevance", "Most relevant"), ("newest", "Newest first")]
 SENIORITY_CHOICES = [v for v in SENIORITY_VALUES if v != "not_stated"]
 
@@ -70,6 +76,20 @@ def safe_url(url: str | None) -> str | None:
     except ValueError:
         return None
     return url if parts.scheme.lower() in ("http", "https") and parts.netloc else None
+
+
+def same_site_post(sec_fetch_site: str | None, origin: str | None, host: str | None) -> bool:
+    """May this form post be accepted? The browser sends Basic-auth credentials on cross-site
+    posts too, so refuse one that the browser marks cross-site (`Sec-Fetch-Site` other than
+    same-origin or none) or whose `Origin` names another host:port than the `Host` header.
+    A request with neither header (curl, old browsers) passes; it is not a browser attack."""
+    if sec_fetch_site is not None and sec_fetch_site.strip().lower() not in ("same-origin", "none"):
+        return False
+    if origin is not None:
+        origin_host = urlsplit(origin).netloc if origin.strip().lower() != "null" else ""
+        if not origin_host or origin_host.lower() != (host or "").strip().lower():
+            return False
+    return True
 
 
 def human(value: str | None) -> str:
@@ -168,6 +188,33 @@ def form_values(items: list[tuple[str, str]]) -> dict:
         "new_days": one("new_days"),
         "sort": one("sort"),
     }
+
+
+def scout_groups(items: list[dict]) -> dict:
+    """The items of the scout page in their four groups (input: newest first)."""
+    open_items = [i for i in items if i["decision"] is None and i["fit"] != "no"]
+    open_items.sort(key=lambda i: i["fit"] != "strong")  # stable: newest stays first
+    return {
+        "to_decide": open_items,
+        "yes": [i for i in items if i["decision"] == "yes"],
+        "no": [i for i in items if i["decision"] == "no"],
+        "not_a_fit": [i for i in items if i["decision"] is None and i["fit"] == "no"],
+    }
+
+
+def scout_run_line(run: dict | None) -> str:
+    if run is None:
+        return "No scout run recorded yet."
+    started = run["started_at"].astimezone(ZURICH).strftime("%Y-%m-%d %H:%M")
+    tokens = (run["input_tokens"] or 0) + (run["output_tokens"] or 0)
+    line = f"Last scout run {started} (Europe/Zurich), model {run['model']}: "
+    if run["status"] == "running":
+        line += "still running"
+    else:
+        line += f"{run['triaged'] or 0} verdicts, {tokens:,} tokens"
+        if run["status"] == "failed":
+            line += ", failed"
+    return line + (f", {run['note']}" if run["note"] else "") + "."
 
 
 def create_app(
@@ -398,6 +445,48 @@ def create_app(
         except pg_errors.UndefinedTable:  # not migrated yet: same as no run recorded
             rows = []
         return HTMLResponse(env.get_template("runs.html").render(runs=run_rows(rows)))
+
+    @app.get("/scout", response_class=HTMLResponse)
+    def scout():
+        try:
+            with connection_source() as conn, conn.transaction():
+                items = scout_store.list_items(conn, SCOUT_ITEMS_SHOWN)
+                run = scout_store.last_run(conn)
+        except pg_errors.UndefinedTable:  # not migrated yet: same as nothing recorded
+            items, run = [], None
+        html = env.get_template("scout.html").render(
+            groups=scout_groups(items), run_line=scout_run_line(run)
+        )
+        return HTMLResponse(html)
+
+    @app.post("/scout/{item_id}")
+    async def scout_decide(item_id: int, request: Request):
+        headers = request.headers
+        if not same_site_post(
+            headers.get("sec-fetch-site"), headers.get("origin"), headers.get("host")
+        ):
+            return Response("Cross-site request refused", 403)
+        declared = headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > SCOUT_BODY_MAX:
+            return Response("Request too large", 400)
+        body = await request.body()
+        if len(body) > SCOUT_BODY_MAX:
+            return Response("Request too large", 400)
+        try:
+            form = parse_qs(body.decode("utf-8"), strict_parsing=True)
+        except ValueError:
+            return Response("Bad form", 400)
+        values = form.get("decision", [])
+        if len(values) != 1 or values[0] not in SCOUT_DECISIONS:
+            return Response("decision must be yes, no or clear", 400)
+
+        def save() -> bool:
+            with connection_source() as conn:
+                return scout_store.set_decision(conn, item_id, SCOUT_DECISIONS[values[0]])
+
+        if not await run_in_threadpool(save):
+            return Response("No such item", 404)
+        return RedirectResponse("/scout", status_code=303)
 
     @app.get("/favicon.ico")
     def favicon():

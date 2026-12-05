@@ -116,6 +116,21 @@ uv run jobfacts scout show            # open strong / possible verdicts as a tab
 The profile summary and the posting text go to the chosen provider. Postings are public; the
 profile is personal, so keep it short and leave out anything that should not leave the machine.
 
+## Step 2: the `/scout` page
+
+`GET /scout` (behind the same password as the rest) lists the verdicts in four groups: to
+decide (strong first), yes, no, and "not a fit" (folded). Each shows the verdict, the model's
+sentence, the quotes and a link to the posting. Yes, No and Undo are small forms that post to
+`POST /scout/{id}`; the page has no JavaScript.
+
+This is the first page that changes data, so it checks where a request comes from. A browser
+sends the saved password along with a form posted from any other site, which would let another
+page press the buttons (cross-site request forgery). The server therefore refuses a POST whose
+`Sec-Fetch-Site` or `Origin` header shows it came from elsewhere.
+
+The yes / no answers are the start of an evaluation: after some weeks, the share of "strong"
+verdicts answered yes is the scout's measured precision.
+
 ## Not built
 
 - Exploration on the open web and proposing new employer boards (the first step that would be
