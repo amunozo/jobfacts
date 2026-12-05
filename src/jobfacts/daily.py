@@ -148,14 +148,13 @@ def _embed(conn, totals: dict) -> None:
 
 
 def _scout(conn, totals: dict) -> None:
-    """Judge the new postings for the private profile, if JOBFACTS_SCOUT_PROFILE is set. Never
-    fails the daily run (like `_embed`): any error prints a warning and is recorded in the
-    run's warnings. Only the profile and provider errors print their message; it names
-    variables and keys, never their values."""
+    """The scout's two parts, after the embedding step: judge the new postings for the private
+    profile, then (when it is due) look for employers to add. Needs JOBFACTS_SCOUT_PROFILE.
+    Neither part fails the daily run (like `_embed`): any error prints a warning and is recorded
+    in the run's warnings, and a failure of one part does not stop the other. Only the profile
+    and provider errors print their message; it names variables and keys, never their values."""
     from jobfacts.scout import profile as scout_profile
     from jobfacts.scout import providers
-    from jobfacts.scout.run import run_scout
-    from jobfacts.scout.triage import Triager
 
     path = scout_profile.path_from_env()
     if path is None:
@@ -164,7 +163,6 @@ def _scout(conn, totals: dict) -> None:
     try:
         profile = scout_profile.load(path)
         provider, model, client = providers.from_env()
-        summary = run_scout(conn, profile, Triager(client, model, provider.params), provider.name)
     except Exception as error:
         conn.rollback()
         name = type(error).__name__
@@ -176,9 +174,55 @@ def _scout(conn, totals: dict) -> None:
         print(f"warning: scout skipped ({name}{detail})")
         totals.setdefault("warnings", []).append(f"scout skipped ({name})")
         return
+    _scout_triage(conn, totals, profile, provider, model, client)
+    _scout_explore(conn, totals, profile, provider, model, client)
+
+
+def _scout_triage(conn, totals: dict, profile, provider, model: str, client) -> None:
+    from jobfacts.scout.run import run_scout
+    from jobfacts.scout.triage import Triager
+
+    try:
+        summary = run_scout(conn, profile, Triager(client, model, provider.params), provider.name)
+    except Exception as error:
+        conn.rollback()
+        name = type(error).__name__
+        print(f"warning: scout skipped ({name})")
+        totals.setdefault("warnings", []).append(f"scout skipped ({name})")
+        return
     print(f"provider: {provider.name}, model: {model}")
     print(summary.line())
     totals["scout"] = summary.triaged
+
+
+def _scout_explore(conn, totals: dict, profile, provider, model: str, client) -> None:
+    """Explore when the last good exploration is older than `every_days` (or there is none)."""
+    from datetime import UTC, datetime, timedelta
+
+    from jobfacts.scout import explore, store
+
+    try:
+        last = store.last_ok_exploration_at(conn)
+        if last is not None and datetime.now(UTC) - last < timedelta(
+            days=profile.explore.every_days
+        ):
+            print("explore: not due yet")
+            return
+        explorer = explore.make_explorer(client, model, provider.params)
+        result = explore.explore(conn, profile, explorer, provider.name)
+    except Exception as error:
+        conn.rollback()
+        name = type(error).__name__
+        print(f"warning: explore skipped ({name})")
+        totals.setdefault("warnings", []).append(f"explore skipped ({name})")
+        return
+    if "scout" not in totals:  # the triage part prints it when it ran
+        print(f"provider: {provider.name}, model: {model}")
+    print(explore.search_line(explorer))
+    print(result.line())
+    if result.report:
+        print(f"report: {result.report[:300]}")
+    totals["scout_boards"] = len(result.added)
 
 
 def open_postings(conn) -> int:

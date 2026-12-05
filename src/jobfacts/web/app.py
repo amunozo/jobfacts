@@ -1,6 +1,7 @@
 """The web app: `GET /health`, `GET /api/search` (JSON), `GET /` (the search page) and
-`GET /runs` (the table of daily runs), `GET /scout` and `POST /scout/{id}` (the scout's verdicts
-and the owner's yes or no).
+`GET /runs` (the table of daily runs), `GET /scout`, `POST /scout/{id}` (the scout's verdicts
+and the owner's yes or no) and `POST /scout/boards/{id}` (remove or restore a board the scout
+added).
 
 `create_app` takes the database connection source and the embedder as arguments, so tests
 use a throwaway schema and a fake embedder. HTTP Basic protects everything except /health.
@@ -60,6 +61,9 @@ ZURICH = ZoneInfo("Europe/Zurich")
 SCOUT_ITEMS_SHOWN = 200
 SCOUT_BODY_MAX = 1000  # bytes; the form sends one short field
 SCOUT_DECISIONS = {"yes": "yes", "no": "no", "clear": None}
+SCOUT_BOARD_ACTIONS = {"remove": "removed", "restore": "added"}
+SCOUT_BOARDS_SHOWN = 100
+SCOUT_SAMPLES_SHOWN = 8
 SORT_CHOICES = [("relevance", "Most relevant"), ("newest", "Newest first")]
 SENIORITY_CHOICES = [v for v in SENIORITY_VALUES if v != "not_stated"]
 
@@ -215,6 +219,48 @@ def scout_run_line(run: dict | None) -> str:
         if run["status"] == "failed":
             line += ", failed"
     return line + (f", {run['note']}" if run["note"] else "") + "."
+
+
+def scout_exploration_line(run: dict | None) -> str:
+    if run is None:
+        return "No exploration recorded yet."
+    started = run["started_at"].astimezone(ZURICH).strftime("%Y-%m-%d %H:%M")
+    tokens = (run["input_tokens"] or 0) + (run["output_tokens"] or 0)
+    line = f"Last exploration {started} (Europe/Zurich), model {run['model']}: "
+    if run["status"] == "running":
+        line += "still running"
+    else:
+        line += (
+            f"{run['steps'] or 0} steps, {run['searches'] or 0} searches, "
+            f"{run['probes'] or 0} probes, {run['added'] or 0} boards added, {tokens:,} tokens"
+        )
+        if run["status"] == "failed":
+            line += ", failed"
+    return line + (f", {run['note']}" if run["note"] else "") + "."
+
+
+async def read_scout_form(request: Request, field: str, allowed) -> str | Response:
+    """The checks every scout POST shares: same site, a small body, one valid value of `field`.
+    Returns the value, or the error response."""
+    headers = request.headers
+    if not same_site_post(
+        headers.get("sec-fetch-site"), headers.get("origin"), headers.get("host")
+    ):
+        return Response("Cross-site request refused", 403)
+    declared = headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > SCOUT_BODY_MAX:
+        return Response("Request too large", 400)
+    body = await request.body()
+    if len(body) > SCOUT_BODY_MAX:
+        return Response("Request too large", 400)
+    try:
+        form = parse_qs(body.decode("utf-8"), strict_parsing=True)
+    except ValueError:
+        return Response("Bad form", 400)
+    values = form.get(field, [])
+    if len(values) != 1 or values[0] not in allowed:
+        return Response(f"{field} must be one of: {', '.join(allowed)}", 400)
+    return values[0]
 
 
 def create_app(
@@ -454,35 +500,45 @@ def create_app(
                 run = scout_store.last_run(conn)
         except pg_errors.UndefinedTable:  # not migrated yet: same as nothing recorded
             items, run = [], None
+        try:  # the explorer's tables (migration 012) may be missing while the others exist
+            with connection_source() as conn, conn.transaction():
+                boards = scout_store.list_boards(conn)[:SCOUT_BOARDS_SHOWN]
+                exploration = scout_store.last_exploration(conn)
+        except pg_errors.UndefinedTable:
+            boards, exploration = [], None
         html = env.get_template("scout.html").render(
-            groups=scout_groups(items), run_line=scout_run_line(run)
+            groups=scout_groups(items),
+            run_line=scout_run_line(run),
+            exploration_line=scout_exploration_line(exploration),
+            report=(exploration or {}).get("report") or "",
+            boards=boards,
+            samples_shown=SCOUT_SAMPLES_SHOWN,
         )
         return HTMLResponse(html)
 
-    @app.post("/scout/{item_id}")
-    async def scout_decide(item_id: int, request: Request):
-        headers = request.headers
-        if not same_site_post(
-            headers.get("sec-fetch-site"), headers.get("origin"), headers.get("host")
-        ):
-            return Response("Cross-site request refused", 403)
-        declared = headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > SCOUT_BODY_MAX:
-            return Response("Request too large", 400)
-        body = await request.body()
-        if len(body) > SCOUT_BODY_MAX:
-            return Response("Request too large", 400)
-        try:
-            form = parse_qs(body.decode("utf-8"), strict_parsing=True)
-        except ValueError:
-            return Response("Bad form", 400)
-        values = form.get("decision", [])
-        if len(values) != 1 or values[0] not in SCOUT_DECISIONS:
-            return Response("decision must be yes, no or clear", 400)
+    @app.post("/scout/boards/{board_id}")
+    async def scout_board(board_id: int, request: Request):
+        action = await read_scout_form(request, "action", tuple(SCOUT_BOARD_ACTIONS))
+        if isinstance(action, Response):
+            return action
 
         def save() -> bool:
             with connection_source() as conn:
-                return scout_store.set_decision(conn, item_id, SCOUT_DECISIONS[values[0]])
+                return scout_store.set_board_status(conn, board_id, SCOUT_BOARD_ACTIONS[action])
+
+        if not await run_in_threadpool(save):
+            return Response("No such board", 404)
+        return RedirectResponse("/scout", status_code=303)
+
+    @app.post("/scout/{item_id}")
+    async def scout_decide(item_id: int, request: Request):
+        decision = await read_scout_form(request, "decision", tuple(SCOUT_DECISIONS))
+        if isinstance(decision, Response):
+            return decision
+
+        def save() -> bool:
+            with connection_source() as conn:
+                return scout_store.set_decision(conn, item_id, SCOUT_DECISIONS[decision])
 
         if not await run_in_threadpool(save):
             return Response("No such item", 404)

@@ -13,6 +13,13 @@ def no_run_table(monkeypatch):
     monkeypatch.setattr(monitor, "finish_run", lambda *a, **k: None)
 
 
+@pytest.fixture(autouse=True)
+def no_explore_part(monkeypatch):
+    """The tests of the scout step below use a fake connection that cannot run the explorer's
+    SQL; the explorer part of the step is tested in test_scout_explore.py."""
+    monkeypatch.setattr(daily, "_scout_explore", lambda *a, **k: None)
+
+
 class Done:
     returncode = 0
 

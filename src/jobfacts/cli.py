@@ -72,10 +72,56 @@ def _scout_table(items: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _scout_boards_table(boards: list[dict]) -> str:
+    if not boards:
+        return "no boards"
+    return "\n".join(
+        f"{b['status']:<8} {b['ats']:<16} {b['board_id']:<24} {b['name']} | "
+        f"{b['postings_seen']} postings, {b['swiss_seen']} Swiss | {b['reason']}"
+        for b in boards
+    )
+
+
+def _scout_explore(args) -> int:
+    from jobfacts.scout import explore, providers
+    from jobfacts.scout import profile as scout_profile
+
+    path = args.profile or scout_profile.path_from_env()
+    if path is None:
+        print(
+            f"error: pass --profile or set {scout_profile.ENV_VAR} to the profile file",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        profile = scout_profile.load(path)
+        provider, model, client = providers.from_env()
+    except (scout_profile.ProfileError, providers.ProviderError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    explorer = explore.make_explorer(client, model, provider.params)
+    with db.connect() as conn:
+        result = explore.explore(conn, profile, explorer, provider.name)
+    print(f"provider: {provider.name}, model: {model}")
+    print(explore.search_line(explorer))
+    print(result.line())
+    if result.report:
+        print(result.report)
+    return 0
+
+
 def _scout(args) -> int:
-    """`jobfacts scout run|show`; `run --dry-run` needs no model and writes nothing."""
+    """`jobfacts scout run|show|explore|boards`; `run --dry-run` needs no model and writes
+    nothing."""
     from jobfacts.scout import profile as scout_profile
     from jobfacts.scout import providers, store
+
+    if args.action == "explore":
+        return _scout_explore(args)
+    if args.action == "boards":
+        with db.connect() as conn:
+            print(_scout_boards_table(store.list_boards(conn)))
+        return 0
 
     if args.action == "show":
         with db.connect() as conn:
@@ -394,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     sea.add_argument("--evidence", action="store_true", help="print supporting sentences")
     sea.add_argument("--json", action="store_true", help="print JSON for other programs")
     sco = sub.add_parser("scout", help="judge new postings for a private profile (experimental)")
-    sco.add_argument("action", choices=["run", "show"])
+    sco.add_argument("action", choices=["run", "show", "explore", "boards"])
     sco.add_argument("--profile", type=Path, help="profile file (default: JOBFACTS_SCOUT_PROFILE)")
     sco.add_argument("--limit", type=int, help="run: at most this many postings")
     sco.add_argument(

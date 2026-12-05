@@ -193,8 +193,10 @@ longer texts.
 
 - A measured scout. The scout (`docs/scout.md`, experimental) judges new postings for one
   private profile with a chat model and shows the verdicts, with quotes, on `/scout` for a yes
-  or no. The code and its tests exist; it has run only against a stand-in model server with
-  invented postings, so nothing about it is measured yet.
+  or no. Its explorer is an agent loop (web search, probe a board, add a board) that looks for
+  employers missing from the collector and adds their boards after code has read them. The
+  code and its tests exist; it has run only against a stand-in model server with invented
+  postings and an invented board, so nothing about it is measured yet.
 - Outside monitoring alerts (healthchecks.io dead-man switch and an uptime
   monitor for `/health` — the code is deployed, the external checks are not
   configured yet).
@@ -225,7 +227,7 @@ API key; relevance and extraction need `TYPESAFE_API_KEY`.
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
-About 1,100 tests (1,123 as of 5 December 2026); the database tests use the compose database and are skipped
+About 1,400 tests (1,411 as of 5 December 2026); the database tests use the compose database and are skipped
 locally when it is not running. GitHub Actions runs the same checks, with a
 PostgreSQL service, on every push and pull request; there the database tests
 fail instead of being skipped. A last step runs the accuracy gate
@@ -239,7 +241,8 @@ fail instead of being skipped. A last step runs the accuracy gate
   many such roles hire only through EU entities.
 - **Sources:** only official, documented job-board APIs and feeds whose terms
   allow the use; each source is checked before it is added. No scraping of
-  sites that forbid it.
+  sites that forbid it. The experimental scout can add an employer's board by
+  itself, but only on these already-checked job-board systems (never Workday).
 - **No guessing:** a fact the posting does not state is stored as "not stated".
 - **Evaluation first:** every field has allowed values, a supporting quote and
   labelled test cases before search uses it.

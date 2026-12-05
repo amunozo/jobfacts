@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import psycopg
+from psycopg import errors as pg_errors
 
 from jobfacts.collect.posting import Posting
 from jobfacts.text import unescape_field
@@ -25,8 +26,9 @@ class Counts:
 
 
 def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE) -> int:
-    """Upsert employers from the TOML file. Employers no longer listed become inactive and their
-    open board postings are closed. Returns how many postings that closed."""
+    """Upsert employers from the TOML file and the boards the scout added. Employers no longer
+    listed become inactive and their open board postings are closed. Returns how many postings
+    that closed. A scout board the owner removed is simply not listed, so it is closed too."""
     entries = tomllib.loads(path.read_text())["employer"]
     for entry in entries:
         if "country" in entry:
@@ -53,6 +55,17 @@ def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE) -> int
             (entry["name"], entry["ats"], entry["board_id"], json.dumps(extra)),
         )
         keys.append((entry["ats"], entry["board_id"]))
+    for name, ats, board_id, extra in _scout_boards(conn):
+        if (ats, board_id) in keys:  # the file wins: its name and options stay
+            continue
+        conn.execute(
+            "INSERT INTO employers (name, ats, board_id, extra, active) "
+            "VALUES (%s, %s, %s, %s, true) "
+            "ON CONFLICT (ats, board_id) DO UPDATE "
+            "SET name = EXCLUDED.name, extra = EXCLUDED.extra, active = true",
+            (name, ats, board_id, json.dumps(extra or {})),
+        )
+        keys.append((ats, board_id))
     conn.execute(
         "UPDATE employers SET active = false WHERE (ats || ' ' || board_id) <> ALL(%s)",
         ([f"{a} {b}" for a, b in keys],),
@@ -65,6 +78,19 @@ def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE) -> int
     ).rowcount
     conn.commit()
     return closed
+
+
+def _scout_boards(conn: psycopg.Connection) -> list[tuple]:
+    """Boards the scout added and the owner has not removed. Empty before migration 012: the
+    read runs in a savepoint, so a missing table does not poison the surrounding transaction."""
+    try:
+        with conn.transaction():
+            return conn.execute(
+                "SELECT name, ats, board_id, extra FROM scout_boards WHERE status = 'added' "
+                "ORDER BY id"
+            ).fetchall()
+    except pg_errors.UndefinedTable:
+        return []
 
 
 def start_run(conn: psycopg.Connection) -> int:

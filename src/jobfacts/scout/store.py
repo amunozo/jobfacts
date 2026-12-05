@@ -1,6 +1,7 @@
 """Plain SQL for the scout's tables."""
 
 import psycopg.rows
+from psycopg.types.json import Jsonb
 
 from jobfacts import search
 
@@ -84,3 +85,128 @@ def list_items(conn, limit: int = 200) -> list[dict]:
     with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
         cur.execute(sql, (limit,))
         return cur.fetchall()
+
+
+# ---------- explorer (step 4) ----------
+
+
+def start_exploration(conn, provider: str, model: str) -> int:
+    run_id = conn.execute(
+        "INSERT INTO scout_explorations (provider, model) VALUES (%s, %s) RETURNING id",
+        (provider, model),
+    ).fetchone()[0]
+    conn.commit()
+    return run_id
+
+
+def finish_exploration(
+    conn,
+    run_id: int,
+    *,
+    status: str,
+    steps: int,
+    searches: int,
+    probes: int,
+    added: int,
+    input_tokens: int,
+    output_tokens: int,
+    note: str | None,
+    report: str | None,
+) -> None:
+    conn.execute(
+        "UPDATE scout_explorations SET finished_at = now(), status = %s, steps = %s, "
+        "searches = %s, probes = %s, added = %s, input_tokens = %s, output_tokens = %s, "
+        "note = %s, report = %s WHERE id = %s",
+        (
+            status,
+            steps,
+            searches,
+            probes,
+            added,
+            input_tokens,
+            output_tokens,
+            note,
+            report,
+            run_id,
+        ),
+    )
+    conn.commit()
+
+
+def last_exploration(conn) -> dict | None:
+    with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+        cur.execute("SELECT * FROM scout_explorations ORDER BY started_at DESC, id DESC LIMIT 1")
+        return cur.fetchone()
+
+
+def last_ok_exploration_at(conn):
+    """When the newest successful exploration started, or None."""
+    row = conn.execute(
+        "SELECT max(started_at) FROM scout_explorations WHERE status = 'ok'"
+    ).fetchone()
+    return row[0] if row else None
+
+
+def add_board(
+    conn,
+    exploration_id: int,
+    *,
+    name: str,
+    ats: str,
+    board_id: str,
+    extra: dict,
+    reason: str,
+    postings_seen: int,
+    swiss_seen: int,
+    sample_titles: list[str],
+) -> None:
+    """Insert one board the scout found, and commit at once."""
+    conn.execute(
+        "INSERT INTO scout_boards (exploration_id, name, ats, board_id, extra, reason, "
+        "postings_seen, swiss_seen, sample_titles) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            exploration_id,
+            name,
+            ats,
+            board_id,
+            Jsonb(extra),
+            reason,
+            postings_seen,
+            swiss_seen,
+            sample_titles,
+        ),
+    )
+    conn.commit()
+
+
+def list_boards(conn) -> list[dict]:
+    """Every board the scout found, newest first, whatever its status."""
+    with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+        cur.execute("SELECT * FROM scout_boards ORDER BY added_at DESC, id DESC")
+        return cur.fetchall()
+
+
+def board_state(conn, ats: str, board_id: str) -> str | None:
+    """The status ('added' or 'removed') of a scout board, compared without case; else None."""
+    row = conn.execute(
+        "SELECT status FROM scout_boards WHERE ats = %s AND lower(board_id) = lower(%s)",
+        (ats, board_id),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def set_board_status(conn, board_id: int, status: str) -> bool:
+    """'removed' or 'added' (the owner's remove / restore). False if there is no such board."""
+    if status not in ("added", "removed"):
+        raise ValueError(f"unknown board status {status!r}")
+    cur = conn.execute(
+        "UPDATE scout_boards SET status = %s, "
+        "removed_at = CASE WHEN %s = 'removed' THEN now() ELSE NULL END WHERE id = %s",
+        (status, status, board_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def active_board_count(conn) -> int:
+    return conn.execute("SELECT count(*) FROM scout_boards WHERE status = 'added'").fetchone()[0]

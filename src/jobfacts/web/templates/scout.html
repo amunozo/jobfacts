@@ -19,6 +19,22 @@
   </div>
 </article>
 {% endmacro %}
+{% macro board(b, samples_shown) %}
+<article class="hit scout-item">
+  <h2>{{ b.name }} <span class="fit {{ 'strong' if b.status == 'added' else 'no' }}">{{ b.status }}</span></h2>
+  <p class="company">{{ b.ats }} / {{ b.board_id }} · {{ b.postings_seen }} postings seen, {{ b.swiss_seen }} in Switzerland</p>
+  <p class="scout-summary">{{ b.reason }}</p>
+  {% if b.sample_titles %}<details>
+    <summary>Sample titles</summary>
+    {% for t in b.sample_titles[:samples_shown] %}<p>{{ t }}</p>{% endfor %}
+  </details>{% endif %}
+  <div class="scout-actions">
+    <form method="post" action="/scout/boards/{{ b.id }}" class="inline">
+      {% if b.status == 'added' %}<button type="submit" class="small" name="action" value="remove">Remove</button>{% else %}<button type="submit" class="small" name="action" value="restore">Restore</button>{% endif %}
+    </form>
+  </div>
+</article>
+{% endmacro %}
 {% block content %}
 <h1 class="page-title">Scout</h1>
 <p class="summary">{{ run_line }}</p>
@@ -36,4 +52,9 @@
   <summary>Not a fit ({{ groups.not_a_fit|length }})</summary>
   {% for i in groups.not_a_fit %}{{ item(i) }}{% endfor %}
 </details>
+
+<h2 class="group-title">Boards added by the scout</h2>
+<p class="summary">{{ exploration_line }}</p>
+{% if report %}<p class="scout-summary">{{ report }}</p>{% endif %}
+{% for b in boards %}{{ board(b, samples_shown) }}{% else %}<p class="empty">No boards added yet.</p>{% endfor %}
 {% endblock %}

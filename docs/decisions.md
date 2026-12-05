@@ -835,3 +835,20 @@ Newest at the bottom.
   ground is "ask in the prompt, validate, ask once more".
 - **Rejected:** Anthropic's native API only (prompt caching would be available, but the provider
   could not be switched by a key); a separate client per provider (more code for the same call).
+
+## 2026-12-05: The scout's explorer adds employer boards by itself (experimental)
+- **What:** an agent loop (a chat model with three tools: web search, probe a board, add a
+  board) looks for employers missing from the collector. A board is added without asking the
+  owner when code has read it in the same run, it has at least one Swiss posting and at most
+  2,000 postings, and the run and total limits are not reached. Added boards live in the table
+  `scout_boards`, which the collector reads after `config/employers.toml`; the owner can remove
+  one on `/scout`, and a removed board is not added again. Only the job-board systems already
+  supported are used, and never Workday.
+- **Why:** the owner asked for initiative: finding sources he would not search himself, with
+  little effort. Approval before each board would turn the scout back into a list of chores.
+  The risk of a wrong board is small and reversible (some extra postings, removed with one
+  button), and every claim of the model is checked by code before it has an effect.
+- **Rejected:** a waiting list that needs approval (the recommended option; the owner chose
+  autonomy); letting the model edit `config/employers.toml` (the file is part of the public
+  repository and of the image); reading arbitrary career pages (terms are unchecked, and it is
+  scraping); adding Workday sites automatically (opt-in per employer after a terms check).

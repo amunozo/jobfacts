@@ -24,3 +24,13 @@ seniority = ["mid", "senior"]
 new_days = 7
 max_postings = 20
 max_tokens = 300000
+
+# Optional: limits of the explorer (`jobfacts scout explore`), which looks for employers that
+# jobfacts does not collect yet. Every value below is the default; the code enforces each one.
+# [explore]
+# max_steps = 25          # model calls per exploration (1 to 60)
+# max_tokens = 200000     # input plus output tokens (at least 1000)
+# max_searches = 15       # web searches (0 to 50; needs BRAVE_API_KEY)
+# max_probes = 40         # boards read to check them (1 to 100)
+# max_new_boards = 5      # boards added per exploration (0 to 20)
+# every_days = 7          # the daily run explores when the last good run is older than this

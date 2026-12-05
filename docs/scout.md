@@ -4,10 +4,11 @@ The scout looks at new postings for one person and says which ones deserve that 
 attention, with the posting sentences that support each verdict. The person then answers yes
 or no on a page.
 
-**Status (5 December 2026): the code and its tests exist. It has run end to end only against a
-stand-in model server with invented postings, never against real postings or a real model. No
-accuracy, cost or usefulness has been measured.** It finds and
-judges; it does not browse the web, write applications or submit anything.
+**Status (5 December 2026): the code and its tests exist. Both the triage and the explorer have
+run end to end only against a stand-in model server with invented postings and an invented
+board, never against real postings, a real model, the Brave API or a real job board. No
+accuracy, cost or usefulness has been measured.** It finds,
+judges and (step 4) adds employer boards; it does not write applications or submit anything.
 
 It is built in three steps that can be kept or dropped separately:
 
@@ -16,6 +17,7 @@ It is built in three steps that can be kept or dropped separately:
 | 1 | gather, triage, storage, `jobfacts scout` commands | nothing new |
 | 2 | the `/scout` page with yes / no | step 1 |
 | 3 | runs by itself at the end of `jobfacts daily` | step 1 |
+| 4 | the explorer: an agent loop that finds and adds missing employer boards | steps 1 to 3 |
 
 ## Words used here
 
@@ -23,11 +25,11 @@ It is built in three steps that can be kept or dropped separately:
   and gets a short verdict back.
 - **Provider:** the company whose API runs the model (Anthropic, DeepSeek, OpenRouter, ...).
 - **Token:** the unit providers count and bill; roughly three quarters of an English word.
-- **Agent:** a program in which the model's answers decide what happens next. Version 1 is
-  mostly a fixed pipeline: the order of the steps is written in code and the model only judges.
-  That is on purpose: every step can be tested, and the cost is known before the run.
+- **Agent:** a program in which the model's answers decide what happens next. Steps 1 to 3
+  are a fixed pipeline: the order is written in code and the model only judges, so every part
+  can be tested and the cost is known before the run. Step 4 is an agent.
 - **Tool:** a function the model may ask the program to run (search, fetch a page, ...).
-  Version 1 gives the model no tools.
+  Steps 1 to 3 give the model no tools; step 4 gives it three.
 - **Loop:** repeating a step until a condition holds. Version 1 has two small ones (below).
 
 ## Step 1: gather, triage, store
@@ -152,10 +154,98 @@ JOBFACTS_SCOUT_PROFILE=/app/private/scout_profile.toml
 After changing `.env` or the compose file, recreate the containers (`deploy/update.sh`, or
 `deploy/dc up -d`), so that the web app and the daily job see the new folder and variables.
 
+## Step 4: the explorer finds missing employers
+
+This is the first part that is a real agent: the model decides what to do next, and code only
+sets the limits and checks the results.
+
+### The goal
+
+Find employers that are missing from the collector, that plausibly hire for roles matching the
+profile in or remote from Switzerland, and whose public job board jobfacts can already read.
+Add them, so the daily collector reads them from the next run.
+
+### The tools
+
+A **tool** is a function the model may ask the program to run. The model answers with the
+tool's name and arguments; the program runs it and sends the result back as the next message.
+
+| Tool | What the code does |
+|---|---|
+| `web_search(query)` | asks the Brave Search API and returns up to 8 results (title, address, short description). Offered only when `BRAVE_API_KEY` is set; without it the model works from what it already knows |
+| `probe_board(ats, board_id)` | reads that board with the existing collector code and reports whether it exists, how many postings it has, how many are in Switzerland, a few titles, and whether it is already collected |
+| `add_board(ats, board_id, name, reason)` | adds the board, if every rule below holds |
+
+### The loop
+
+1. The model gets the profile, the list of employers already collected and the limits.
+2. It replies with one or more tool calls (for example a search for careers pages on a
+   job-board system, then probes of what it found).
+3. Code runs each call and sends each result back.
+4. Steps 2 and 3 repeat until the model replies with a plain-text report instead of a tool
+   call, or a limit is reached: model calls (`max_steps`, default 25), tokens (`max_tokens`,
+   default 200,000), searches (15), probes (40) and boards added per run (5). The limits are
+   in the profile's `[explore]` table.
+
+### What code checks before a board is added
+
+The model's word is never enough. `add_board` succeeds only if:
+
+- the board was read successfully by `probe_board` in this same run (the numbers stored are
+  the probe's, not the model's);
+- it has at least one posting in Switzerland and at most 2,000 postings;
+- it is not collected already, and the owner has not removed it before;
+- the run has added fewer than `max_new_boards` boards, and the scout has fewer than 50 active
+  boards in total.
+
+Board ids come from a model and become part of a web address, so only letters, digits, `-`
+and `_` are accepted (no dots or slashes), and requests go only to the fixed hosts of the
+supported job-board systems. Workday is excluded: it is added by hand after a terms check.
+On SmartRecruiters and Ashby, a board is probed and later collected with the country filter,
+so only its Swiss postings are read (SmartRecruiters needs one request per posting, and a large
+employer has thousands worldwide).
+
+### Where added boards live
+
+In the table `scout_boards` (migration `012_scout_boards.sql`), not in `config/employers.toml`.
+The collector reads both: the file first, then the scout's boards. The `/scout` page lists them
+with the model's reason, the counts and sample titles, and a **Remove** button. A removed board
+is no longer read, its open postings are closed at the next run, and the explorer does not add
+it again.
+
+### Cost
+
+Each step sends the whole conversation so far again, so the tokens of a run grow faster than
+its number of steps. The token budget is the limit that matters; start with a low `max_steps`
+and read the run's line (`explore: ... tokens`) before raising it.
+
+### Commands and schedule
+
+```bash
+uv run jobfacts scout explore   # one exploration
+uv run jobfacts scout boards    # the boards the scout added or the owner removed
+```
+
+In `jobfacts daily` the explorer runs after the triage when the last successful exploration is
+older than `every_days` (default 7). Like the rest of the scout step it never fails the daily
+run.
+
+### What is sent where
+
+The search queries go to Brave; they are written by the model and can contain words from the
+profile. Search results and board contents are text from the open web: the prompt tells the
+model to treat them as data, and nothing in them can add a board without passing the checks
+above.
+
+### What this changes in the project's rules
+
+Until now every employer was added by hand. The explorer adds boards without asking, but only
+on job-board systems whose terms were already checked, through the same public APIs. Kinds of
+sites that jobfacts cannot read are only named in the explorer's report, for the owner to check.
+
 ## Not built
 
-- Exploration on the open web and proposing new employer boards (the first step that would be
-  a real agent loop with tools).
+- A check of postings the relevance filter dropped (possible misses for this profile).
 - Application drafts, and anything that submits.
 - A gap log (what the scout could not find, as input for improving jobfacts).
 - A measured result of any kind.
