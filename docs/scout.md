@@ -6,7 +6,7 @@ or no on a page.
 
 **Status (6 December 2026): the code and its tests exist, and the findings of a code review
 are fixed. One first real run was made on a developer machine (below): 31 real postings
-judged by a real model, two explorations with real web searches and real boards. It showed
+judged by a real model, five explorations with real web searches and real boards. It showed
 that everything runs end to end and what it costs in tokens, and it found two limits that
 were too low. Whether the verdicts are right has not been measured: no posting has been
 labelled, and the scout does not run on the deployed server.** It finds,
@@ -30,6 +30,7 @@ Model: Claude Haiku 5.5 through OpenRouter. Postings: a copy of a development da
 
 Both limits were raised after this run (2,000 and 4,000). In the second exploration 13 of the
 15 probes were board ids the model guessed without a search result, and none of them exists.
+That was changed afterwards: see "How the explorer searches" in step 4.
 
 It is built in three steps that can be kept or dropped separately:
 
@@ -226,8 +227,8 @@ tool's name and arguments; the program runs it and sends the result back as the 
 
 | Tool | What the code does |
 |---|---|
-| `web_search(query)` | asks the Brave Search API and returns up to 8 results (title, address, short description). Offered only when `BRAVE_API_KEY` is set; without it the model works from what it already knows |
-| `probe_board(ats, board_id)` | reads that board with the existing collector code and reports whether it exists, how many postings it has, how many are in Switzerland, a few titles, and whether it is already collected |
+| `web_search(query)` | asks the Brave Search API (up to 20 results) and returns the job boards whose address appears in the results: system, board id, whether the collector has it already, and the titles of the results that led to it; plus up to 8 results that are not a board. Offered only when `BRAVE_API_KEY` is set; without it the model works from what it already knows |
+| `probe_board(ats, board_id)` | reads that board with the existing collector code and reports whether it exists, how many postings it has, how many are in Switzerland, a few titles, and whether it is already collected. With web search on, only a board id that code read out of a search result of the same run is probed |
 | `add_board(ats, board_id, name, reason)` | adds the board, if every rule below holds |
 
 ### The loop
@@ -273,9 +274,40 @@ The model's word is never enough. `add_board` succeeds only if:
 - the run has added fewer than `max_new_boards` boards, and the scout has fewer than 50 active
   boards in total.
 
-Board ids come from a model and become part of a web address, so only letters, digits, `-`
-and `_` are accepted (no dots or slashes). Workday is excluded: it is added by hand after a
-terms check.
+Board ids come from a model or from a search result and become part of a web address, so
+only letters, digits, `-` and `_` are accepted, and no slashes. Where the id is part of the
+path (not of the host name) a dot inside it is accepted too, as in `acme.ai`: never first,
+last or doubled, so an id can never be `.` or `..`. Workday is excluded: it is added by hand
+after a terms check.
+
+### How the explorer searches
+
+The first version let the model search freely and type board ids itself. In a real run it
+probed 40 ids, of which 33 did not exist, and added nothing: free searches return job
+aggregators, and the ids were guesses from memory. Three things changed after that run:
+
+- **Search the job-board systems themselves.** The prompt tells the model to start a query
+  with `site:` and the host of a job-board system (for example
+  `site:jobs.ashbyhq.com Zurich machine learning engineer`). Such a search returns job pages
+  on that system, and the address of each page holds the board id.
+- **Code reads the id, not the model.** Each result's address is matched against the known
+  address forms of the eight systems. With web search on, `probe_board` refuses an id that
+  did not come out of a search result of the same run, so the model cannot guess.
+- **One search per second.** The Brave plan used here allows one request per second, and
+  searches sent back to back were refused. Searches now start at least 1.1 seconds apart, and
+  a refused one (HTTP 429) is tried once more.
+
+Measured on 6 December 2026, each a single run with the default limits, Claude Haiku 5.5:
+
+| | Probes | Probed boards that exist | Boards added | Tokens |
+|---|---|---|---|---|
+| Before | 40 | 7 | 0 | 156,424 |
+| After, first run | 15 | 13 | 1 | 126,844 |
+| After, with "go on probing when the searches are used up" in the prompt | 23 | 22 | 2 | 196,026 |
+
+In the last run the search answers named 128 boards the collector does not read. Most have no
+posting in Switzerland; the two added ones had 10 and 2. Two runs are not a measurement of
+how useful the explorer is, only of whether it still guesses.
 
 A probe is bounded, whatever the board answers:
 

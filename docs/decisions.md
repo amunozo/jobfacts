@@ -905,3 +905,14 @@ Newest at the bottom.
 - **Rejected:** switching thinking off (measured on the same 10 postings: 1 failed and 4
   needed a second attempt; the switch also differs per provider); keeping 500 and counting on
   the repair attempt (the second reply is cut in the same way).
+
+## 2026-12-06: The explorer probes only board ids that code read out of a search result
+- **What:** the model searches the job-board systems with `site:` queries; code reads the
+  system and board id out of each result's address; with web search on, `probe_board` refuses
+  any other id. Without web search nothing changes (the model works from memory).
+- **Why:** in a real run the model probed 40 ids it had typed itself and 33 did not exist.
+  An id taken from an address of the job-board system is a board that exists (22 of 23 in
+  the next run). It also removes one thing the model could get wrong.
+- **Rejected:** only telling the model not to guess (a prompt is not a check); a fixed list
+  of queries run by code with no model (cheaper and repeatable, but the model's part, choosing
+  which boards fit the profile from titles, is the part worth keeping).

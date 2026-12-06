@@ -158,16 +158,30 @@ def add_employer(conn, name, ats, board_id, active=True):
         ("a" * 64, False),
         ("", False),
         ("a/b", False),
-        ("a.b", False),
+        ("a.b", True),
+        ("acme.ai", True),
+        ("Acme.Labs.2", True),
+        ("a" * 30 + "." + "b" * 32, True),
+        ("a" * 31 + "." + "b" * 32, False),
+        (".acme", False),
+        ("acme.", False),
+        ("a..b", False),
+        (".", False),
+        ("..", False),
         ("../x", False),
         ("x?y", False),
         ("x#y", False),
         ("a:b", False),
         ("a b", False),
         ("a%2fb", False),
+        ("a%2e", False),
         ("a@b", False),
         ("-acme", False),
         ("_acme", False),
+        ("acme-", True),  # as before the dot was allowed: real boards end like this
+        ("acme_", True),
+        ("acme.-", True),
+        ("acme-.", False),
     ],
 )
 def test_valid_board_id_for_ats_that_put_it_in_the_path(ats, board_id, ok):
@@ -188,6 +202,7 @@ def test_valid_board_id_for_ats_that_put_it_in_the_path(ats, board_id, ok):
         ("acme_corp", False),
         ("a/b", False),
         ("a.b", False),
+        ("acme.ai", False),
         ("../x", False),
         ("x?y", False),
         ("x#y", False),
@@ -286,7 +301,7 @@ def test_probe_refuses_unknown_ats_and_workday_without_a_request(ats, board_id):
     assert not p.ok and "unknown ats" in p.error
 
 
-@pytest.mark.parametrize("board_id", ["a/b", "../x", "a.b", "", "x?y"])
+@pytest.mark.parametrize("board_id", ["a/b", "../x", "a..b", ".acme", "", "x?y"])
 def test_probe_refuses_an_invalid_id_without_a_request(board_id):
     def no_request(*args):
         pytest.fail("a request was made")
@@ -321,7 +336,8 @@ KEY = "BSA-invented-key-123"
 
 
 def brave(handler):
-    return BraveSearch(KEY, httpx.Client(transport=httpx.MockTransport(handler)))
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return BraveSearch(KEY, client, sleep=lambda seconds: None)
 
 
 def results_json(n=3, **item):
@@ -348,14 +364,14 @@ def test_search_sends_the_documented_request_and_parses_results():
     assert (request.url.host, request.url.path) == ("api.search.brave.com", "/res/v1/web/search")
     assert request.headers["X-Subscription-Token"] == KEY
     params = dict(request.url.params)
-    assert params == {"q": "acme careers zurich", "count": "8", "text_decorations": "false"}
+    assert params == {"q": "acme careers zurich", "count": "20", "text_decorations": "false"}
     assert found == [
         SearchResult("T0", "https://site0.test/", "D0"),
         SearchResult("T1", "https://site1.test/", "D1"),
     ]
 
 
-def test_search_cuts_texts_drops_bad_urls_and_keeps_at_most_eight():
+def test_search_cuts_texts_drops_bad_urls_and_keeps_at_most_twenty():
     items = [
         {"title": "t" * 500, "url": "https://long.test/", "description": "d" * 900},
         {"title": "ftp", "url": "ftp://x.test/", "description": ""},
@@ -365,9 +381,9 @@ def test_search_cuts_texts_drops_bad_urls_and_keeps_at_most_eight():
         "not a dict",
         {"url": "http://plain.test/"},
     ]
-    items += [{"title": f"n{i}", "url": f"https://n{i}.test/"} for i in range(12)]
+    items += [{"title": f"n{i}", "url": f"https://n{i}.test/"} for i in range(30)]
     found = brave(lambda r: httpx.Response(200, json={"web": {"results": items}})).search("q")
-    assert len(found) == 8
+    assert websearch.MAX_RESULTS == 20 and len(found) == 20
     assert (len(found[0].title), len(found[0].description)) == (200, 300)
     assert found[1] == SearchResult("", "http://plain.test/", "")
     assert not any(r.url.startswith(("ftp", "javascript")) for r in found)
@@ -539,9 +555,10 @@ def test_happy_path_search_probe_add_report(conn):
     assert row == ("ok", "prov", "model-x", 4, 1, 1, 1, 400, 200, None, "Added Acme.", True)
     assert conn.execute("SELECT exploration_id FROM scout_boards").fetchone()[0] == result.run_id
     answers = tool_outputs(chat)
-    assert answers[0]["results"] == [
-        {"title": "Acme jobs", "url": "https://jobs.ashbyhq.com/acme", "description": "Careers"}
-    ]
+    assert answers[0] == {
+        "boards": [{"ats": "ashby", "board_id": "acme", "status": "new", "titles": ["Acme jobs"]}],
+        "other_results": [],
+    }
     assert answers[1]["exists"] and answers[1]["swiss_postings"] == 3
     assert answers[2] == {"added": True}
 
@@ -810,7 +827,10 @@ def test_the_search_limit_is_enforced_by_code(conn):
         conn, replies, searcher=searcher, limits=ExploreLimits(max_searches=1)
     )
     assert searcher.queries == ["one"] and result.searches == 1
-    assert "results" in tool_outputs(chat)[0]
+    assert tool_outputs(chat)[0] == {
+        "boards": [],
+        "other_results": [{"title": "t", "url": "https://a.test/", "description": "d"}],
+    }
     assert tool_outputs(chat)[1:] == [{"error": "search limit reached"}] * 2
 
 
@@ -909,14 +929,15 @@ def test_name_and_reason_are_cut(conn):
 
 
 @pytest.mark.db
-def test_a_tool_answer_is_cut_to_the_output_limit(conn):
-    big = [SearchResult("t" * 200, f"https://s{i}.test/{'u' * 150}", "d" * 300) for i in range(8)]
-    searcher = FakeSearcher(big)
+def test_a_tool_answer_is_cut_to_the_output_limit(conn, monkeypatch):
+    # A web_search answer is made to fit (see test_scout_explore_search.py); the cut in the
+    # loop stays as a backstop for any other answer.
+    monkeypatch.setattr(explore, "TOOL_OUTPUT_CHARS", 100)
     _, chat, _ = run_explorer(
-        conn, [calls_reply(("web_search", {"query": "q"})), final_reply()], searcher=searcher
+        conn, [calls_reply(("probe_board", probe_args())), final_reply()], [good(swiss=8)]
     )
     content = [m for m in chat.calls[-1]["messages"] if m["role"] == "tool"][0]["content"]
-    assert len(content) == explore.TOOL_OUTPUT_CHARS
+    assert len(content) == 100
 
 
 @pytest.mark.db
@@ -2240,7 +2261,8 @@ def test_no_transaction_is_open_during_a_model_call(conn):
             final_reply("done"),
         ]
     )
-    explorer = Explorer(chat, "m", None, FakeSearcher(), FakeProber([good()]))
+    found = [SearchResult("Acme jobs", "https://boards.greenhouse.io/acme", "")]
+    explorer = Explorer(chat, "m", None, FakeSearcher(found), FakeProber([good()]))
     result = explore.explore(conn, profile_for(), explorer, "p")
     assert result.added == ["Acme AG"] and len(states) == 4
     assert states == [TransactionStatus.IDLE] * 4
