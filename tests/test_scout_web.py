@@ -49,13 +49,25 @@ def post(client, item_id, body="decision=yes", headers=None, **kw):
 @pytest.mark.parametrize(
     ("site", "origin", "host", "allowed"),
     [
-        (None, None, "jobs.example.test", True),
+        # What a browser sends for a form on this site: the page's `Referrer-Policy: no-referrer`
+        # makes it send `Origin: null`, and `Sec-Fetch-Site` vouches for the origin.
+        ("same-origin", "null", "jobs.example.test", True),
         ("same-origin", None, "jobs.example.test", True),
-        ("none", None, "jobs.example.test", True),
         ("SAME-ORIGIN", "https://jobs.example.test", "jobs.example.test", True),
-        ("same-site", None, "jobs.example.test", False),
+        ("same-origin", "https://evil.example.test", "jobs.example.test", True),
+        # any other Sec-Fetch-Site is refused, whatever Origin says
         ("cross-site", None, "jobs.example.test", False),
+        ("cross-site", "null", "jobs.example.test", False),
+        ("cross-site", "https://jobs.example.test", "jobs.example.test", False),
+        ("same-site", None, "jobs.example.test", False),
+        ("same-site", "https://jobs.example.test", "jobs.example.test", False),
         ("", None, "jobs.example.test", False),
+        ("garbage", "https://jobs.example.test", "jobs.example.test", False),
+        # no Sec-Fetch-Site (or `none`): the Origin check
+        (None, None, "jobs.example.test", True),
+        ("none", None, "jobs.example.test", True),
+        ("none", "null", "jobs.example.test", False),
+        ("none", "https://evil.example.test", "jobs.example.test", False),
         (None, "https://jobs.example.test", "jobs.example.test", True),
         (None, "http://localhost:8000", "localhost:8000", True),
         (None, "https://evil.example.test", "jobs.example.test", False),
@@ -63,8 +75,6 @@ def post(client, item_id, body="decision=yes", headers=None, **kw):
         (None, "null", "jobs.example.test", False),
         (None, "", "jobs.example.test", False),
         (None, "https://jobs.example.test", None, False),
-        ("same-origin", "https://evil.example.test", "jobs.example.test", False),
-        ("cross-site", "https://jobs.example.test", "jobs.example.test", False),
     ],
 )
 def test_same_site_post(site, origin, host, allowed):
@@ -129,6 +139,21 @@ def test_scout_page_groups_and_orders_the_items(conn, seed):
     assert "decided no" in no_part
     assert "Not a fit (1)" in details and "not for me" in details
     assert "decided no" not in details
+
+
+@pytest.mark.db
+def test_scout_page_lists_every_item_to_decide_beyond_the_cap(conn, seed, monkeypatch):
+    """Undecided items never fall off the page; the cap applies only to the other groups."""
+    monkeypatch.setattr(webapp, "SCOUT_ITEMS_SHOWN", 2)
+    for n in range(4):
+        add_item(conn, seed, f"open {n}", "possible")
+    store.set_decision(conn, add_item(conn, seed, "decided", "strong"), "yes")
+    for n in range(3):
+        add_item(conn, seed, f"misfit {n}", "no")
+    html = make_client(conn).get("/scout", headers=basic()).text
+    assert "To decide (4)" in html and all(f"open {n}" in html for n in range(4))
+    assert "Yes (0)" in html and "Not a fit (2)" in html  # the two newest of the rest
+    assert "misfit 2" in html and "misfit 1" in html and "misfit 0" not in html
 
 
 @pytest.mark.db
@@ -259,7 +284,9 @@ def test_post_for_an_unknown_item_is_404_and_a_bad_id_is_422(conn):
     "headers",
     [
         {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "cross-site", "Origin": "http://testserver"},
         {"Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Site": "same-site", "Origin": "null"},
         {"Origin": "https://evil.example.test"},
         {"Origin": "null"},
     ],
@@ -272,7 +299,8 @@ def test_cross_site_posts_are_403(conn, seed, headers):
 
 @pytest.mark.db
 def test_same_origin_posts_pass(conn, seed):
+    """Exactly what a browser sends for the page's own form under `no-referrer`."""
     item = add_item(conn, seed)
-    headers = {"Sec-Fetch-Site": "same-origin", "Origin": "http://testserver"}
+    headers = {"Sec-Fetch-Site": "same-origin", "Origin": "null"}
     assert post(make_client(conn), item, headers=headers).status_code == 303
     assert decision(conn, item) == "yes"

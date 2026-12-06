@@ -852,3 +852,43 @@ Newest at the bottom.
   autonomy); letting the model edit `config/employers.toml` (the file is part of the public
   repository and of the image); reading arbitrary career pages (terms are unchecked, and it is
   scraping); adding Workday sites automatically (opt-in per employer after a terms check).
+
+## 2026-12-06: The scout's form posts are checked with `Sec-Fetch-Site` first, then `Origin`
+- **What:** a POST on `/scout` is accepted when the browser sends `Sec-Fetch-Site: same-origin`;
+  any other value is refused; only without that header is `Origin` compared with the host.
+- **Why:** the pages send `Referrer-Policy: no-referrer`, and under it browsers send
+  `Origin: null` even with a same-site form post, so a check on `Origin` alone refused the
+  page's own buttons. A page's scripts cannot set `Sec-Fetch-Site`. Found in a code review:
+  the tests had posted an `Origin` that no browser sends.
+- **Rejected:** relaxing the referrer policy to `same-origin` (it would also work, but the
+  strictest policy can stay as it is); a hidden token in each form (more code and state for
+  a single-user page behind a password).
+
+## 2026-12-06: The scout's probe follows no redirects; the daily collector still does
+- **What:** the probe treats a redirect as "board not read" and sends at most 25 requests per
+  board; SmartRecruiters is probed from its list pages only. The collector is unchanged.
+- **Why:** a board id from a model must not lead to a request to some other address, and a
+  probe must not cost thousands of requests before its size check. A board that redirects can
+  still be added by hand after a look.
+- **Rejected:** a fixed list of allowed hosts for the daily collector too (stricter, but
+  employers' own career domains may redirect legitimately; it needs a measurement over the
+  current boards first).
+
+## 2026-12-06: Missing token counts are estimated, not counted as zero
+- **What:** when a provider reports no usage (or 0 for text that is not empty), the scout
+  counts 1 token per 3 characters of the text sent and received, rounded up, in the triage and
+  in the explorer.
+- **Why:** the token budget is the limit on cost; counting a missing number as zero made the
+  budget void for exactly the providers one knows least about. The estimate is on the high
+  side, so a run stops early rather than late.
+- **Rejected:** stopping the run when usage is missing (a provider switch would then need a
+  code change); a tokenizer library (one more dependency, and it differs per model anyway).
+
+## 2026-12-06: The explorer may add an employer again after it was deleted from the file
+- **What:** only boards removed on `/scout` are blocked for good. An employer deleted from
+  `config/employers.toml` can be added again when its board passes the probe.
+- **Why:** every employer removed from the file so far was removed because its board stopped
+  answering (or is on Workday, which the explorer never touches). A dead board fails the
+  probe, and a board that works again is worth having back.
+- **Rejected:** blocking every board that was ever in the file (it would also block boards
+  that come back to life).

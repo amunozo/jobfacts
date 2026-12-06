@@ -29,6 +29,7 @@ _EXPLORE_KEYS = {
     "max_probes",
     "max_new_boards",
     "every_days",
+    "max_minutes",
 }
 
 
@@ -46,6 +47,7 @@ class ExploreLimits:
     max_probes: int = 40
     max_new_boards: int = 5
     every_days: int = 7
+    max_minutes: int = 20  # wall-clock time of one exploration
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,7 @@ def _explore(table: dict) -> ExploreLimits:
         max_probes=number("max_probes", d.max_probes, 1, 100),
         max_new_boards=number("max_new_boards", d.max_new_boards, 0, 20),
         every_days=number("every_days", d.every_days, 1, 90),
+        max_minutes=number("max_minutes", d.max_minutes, 1, 120),
     )
 
 

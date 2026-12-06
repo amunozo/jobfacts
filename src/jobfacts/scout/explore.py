@@ -8,11 +8,12 @@ numbers stored for it come from that reading, never from the model.
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 
 import psycopg
 
-from jobfacts.scout import probe, store, websearch
+from jobfacts.scout import probe, store, usage, websearch
 
 MAX_SCOUT_BOARDS = 50  # boards added by the scout and not removed, in total
 TOOL_OUTPUT_CHARS = 4000
@@ -23,6 +24,20 @@ NAME_CHARS = 100
 
 BUDGET_NOTE = "stopped: token budget reached"
 STEPS_NOTE = "stopped: step limit reached"
+TIME_NOTE = "stopped: time limit reached"
+# Notes of a failed run: the next daily run tries again instead of waiting `every_days`.
+MALFORMED_NOTE = "stopped: malformed reply"
+CUT_OFF_NOTE = "stopped: reply cut off"
+
+
+class ExplorationFailed(RuntimeError):
+    """The model's reply made the run fail (malformed, or cut off). Raised after the run was
+    recorded as failed with this note; boards added before stay. `result` is the run so far."""
+
+    def __init__(self, note: str, result: "Exploration"):
+        super().__init__(note)
+        self.result = result
+
 
 SYSTEM_TEMPLATE = """You are a scout for a job-posting collector. The collector reads the \
 public job boards of a list of employers every day. Your task is to find employers that are \
@@ -180,8 +195,11 @@ class Explorer:
     """The model, its provider parameters, and the two things it may use: a searcher (None: no
     web search) and a prober. Injectable so tests need no network."""
 
-    def __init__(self, client, model: str, params=None, searcher=None, prober=probe.probe):
+    def __init__(
+        self, client, model: str, params=None, searcher=None, prober=probe.probe, clock=None
+    ):
         self.client, self.model, self.searcher, self.prober = client, model, searcher, prober
+        self.clock = clock or time.monotonic  # injectable so tests need not sleep
         # JSON mode must not be forced when tools are used.
         self.params = {k: v for k, v in (params or {}).items() if k != "response_format"}
 
@@ -274,7 +292,7 @@ class _Run:
             found = self.probes[key] = self.explorer.prober(ats, board_id)
         if not found.ok:
             return {"exists": False, "error": found.error or "board not readable"}
-        return {
+        answer = {
             "exists": True,
             "postings": found.postings,
             "swiss_postings": found.swiss,
@@ -282,6 +300,9 @@ class _Run:
             "already_collected": self.collected(ats, board_id),
             "previously_removed": store.board_state(self.conn, ats, board_id) == "removed",
         }
+        if found.too_large:
+            answer["too_large"] = f"{found.too_large}; this board cannot be added"
+        return answer
 
     def add_board(self, ats: str, board_id: str, name: str, reason: str) -> dict:
         def refuse(why: str) -> dict:
@@ -297,6 +318,8 @@ class _Run:
             return refuse("already added")
         if state == "removed":
             return refuse("removed by the owner; not added again")
+        if found.too_large:
+            return refuse(f"too large: {found.too_large}")
         if found.swiss < 1:
             return refuse("the probe found no postings in Switzerland")
         if found.postings > probe.MAX_BOARD_POSTINGS:
@@ -339,14 +362,32 @@ def _first_message(conn, profile) -> str:
     return user_message(profile, employers, removed)
 
 
+def _tool_call(call) -> tuple[str | None, str | None, str | None]:
+    """(id, name, arguments) of a tool call; each None when it is not a non-empty string."""
+    call_id = getattr(call, "id", None)
+    function = getattr(call, "function", None)
+    name, arguments = getattr(function, "name", None), getattr(function, "arguments", None)
+    return (
+        call_id if isinstance(call_id, str) and call_id else None,
+        name if isinstance(name, str) else None,
+        arguments if isinstance(arguments, str) else None,
+    )
+
+
 def explore(conn, profile, explorer: Explorer, provider_name: str) -> Exploration:
     """Run the loop. The row is finished as ok, or as failed (after a rollback) when the chat
-    call or the database raises; the exception is then raised again. Boards already added
-    were committed one by one and stay."""
+    call or the database raises; the exception is then raised again. A malformed or cut-off
+    reply also finishes the row as failed, then raises ExplorationFailed. Boards already added
+    were committed one by one and stay.
+
+    No transaction is open during a model call: the reads of the first message and of each
+    tool are ended at once (add_board commits its own write)."""
     limits = profile.explore
+    deadline = explorer.clock() + limits.max_minutes * 60
     run_id = store.start_exploration(conn, provider_name, explorer.model)
     result = Exploration(run_id)
     status = "failed"
+    failure = None
     try:
         run = _Run(conn, profile, explorer, result)
         tools = tool_specs(explorer.searcher is not None)
@@ -354,9 +395,13 @@ def explore(conn, profile, explorer: Explorer, provider_name: str) -> Exploratio
             {"role": "system", "content": system_prompt(limits)},
             {"role": "user", "content": _first_message(conn, profile)},
         ]
+        conn.rollback()  # end the read transaction before the first model call
         for _ in range(limits.max_steps):
             if result.input_tokens + result.output_tokens >= limits.max_tokens:
                 result.note = BUDGET_NOTE
+                break
+            if explorer.clock() >= deadline:
+                result.note = TIME_NOTE
                 break
             response = explorer.client.chat.completions.create(
                 model=explorer.model,
@@ -367,38 +412,63 @@ def explore(conn, profile, explorer: Explorer, provider_name: str) -> Exploratio
                 **explorer.params,
             )
             result.steps += 1
-            if response.usage:
-                result.input_tokens += response.usage.prompt_tokens or 0
-                result.output_tokens += response.usage.completion_tokens or 0
-            message = response.choices[0].message
-            calls = list(getattr(message, "tool_calls", None) or [])
+            used_in, used_out = usage.tokens(response, {"messages": messages, "tools": tools})
+            result.input_tokens += used_in
+            result.output_tokens += used_out
+            choice = usage.first_choice(response)
+            message = getattr(choice, "message", None)
+            calls = getattr(message, "tool_calls", None) or []
+            if message is None or not isinstance(calls, list | tuple):
+                failure = result.note = MALFORMED_NOTE
+                break
+            content = getattr(message, "content", None)
+            content = content if isinstance(content, str) else ""
             if not calls:
-                result.report = (message.content or "").strip()[:REPORT_CHARS]
+                if getattr(choice, "finish_reason", None) == "length":
+                    failure = result.note = CUT_OFF_NOTE
+                    break
+                result.report = content.strip()[:REPORT_CHARS]
+                break
+            parsed = [_tool_call(c) for c in calls]
+            if any(call_id is None for call_id, _, _ in parsed):
+                # A call without an id cannot be answered, and the provider would reject the
+                # next request without an answer to it.
+                failure = result.note = MALFORMED_NOTE
                 break
             messages.append(
                 {
                     "role": "assistant",
-                    "content": message.content or "",
+                    "content": content,
                     "tool_calls": [
                         {
-                            "id": c.id,
+                            "id": call_id,
                             "type": "function",
                             "function": {
-                                "name": c.function.name,
-                                "arguments": c.function.arguments,
+                                "name": name if name is not None else "malformed",
+                                "arguments": arguments if arguments is not None else "{}",
                             },
                         }
-                        for c in calls
+                        for call_id, name, arguments in parsed
                     ],
                 }
             )
-            for c in calls:
-                answer = run.call(c.function.name, c.function.arguments)
-                content = json.dumps(answer, ensure_ascii=False)[:TOOL_OUTPUT_CHARS]
-                messages.append({"role": "tool", "tool_call_id": c.id, "content": content})
+            for call_id, name, arguments in parsed:
+                if explorer.clock() >= deadline:
+                    # The unanswered calls need no answer: no further model call is made.
+                    result.note = TIME_NOTE
+                    break
+                if name is None or arguments is None:
+                    answer = {"error": "malformed tool call"}
+                else:
+                    answer = run.call(name, arguments)
+                    conn.rollback()  # end the tool's reads; add_board has committed its write
+                output = json.dumps(answer, ensure_ascii=False)[:TOOL_OUTPUT_CHARS]
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": output})
+            if result.note == TIME_NOTE:
+                break
         else:
             result.note = STEPS_NOTE
-        status = "ok"
+        status = "failed" if failure else "ok"
     finally:
         if status == "failed":
             conn.rollback()
@@ -415,4 +485,6 @@ def explore(conn, profile, explorer: Explorer, provider_name: str) -> Exploratio
             note=result.note,
             report=result.report or None,
         )
+    if failure:
+        raise ExplorationFailed(failure, result)
     return result

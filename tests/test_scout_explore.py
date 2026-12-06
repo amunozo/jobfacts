@@ -58,6 +58,8 @@ class FakeChat:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if hasattr(reply, "choices"):  # a whole response, sent as it is (malformed replies)
+            return reply
         usage = reply.usage
         message = SimpleNamespace(content=reply.content, tool_calls=reply.tool_calls)
         counted = None if usage is None else SimpleNamespace(
@@ -879,10 +881,17 @@ def test_the_token_budget_ends_the_loop_with_a_note(conn):
 
 
 @pytest.mark.db
-def test_missing_usage_counts_as_zero(conn):
+def test_missing_usage_is_estimated_from_the_text(conn):
+    """1 token per 3 characters, rounded up: of the request sent (messages and tools) and of
+    the reply (text, tool names and arguments)."""
     replies = [calls_reply(("probe_board", probe_args()), usage=None), final_reply(usage=None)]
-    result, _, _ = run_explorer(conn, replies, [good()])
-    assert (result.input_tokens, result.output_tokens) == (0, 0)
+    result, chat, _ = run_explorer(conn, replies, [good()])
+    sent = [{"messages": c["messages"], "tools": c["tools"]} for c in chat.calls]
+    expected_in = sum(-(-len(json.dumps(x, ensure_ascii=False)) // 3) for x in sent)
+    call_chars = len("probe_board") + len(json.dumps(probe_args()))
+    expected_out = -(-call_chars // 3) + -(-len("Nothing more to add.") // 3)
+    assert (result.input_tokens, result.output_tokens) == (expected_in, expected_out)
+    assert result.input_tokens > 1000
 
 
 @pytest.mark.db
@@ -1209,6 +1218,46 @@ def test_the_file_wins_when_a_board_is_in_both(conn, tmp_path):
     assert conn.execute("SELECT count(*) FROM employers").fetchone() == (2,)
 
 
+def active_shared(conn):
+    return conn.execute(
+        "SELECT name, board_id FROM employers WHERE ats = 'ashby' "
+        "AND lower(board_id) = 'shared' AND active"
+    ).fetchall()
+
+
+@pytest.mark.db
+def test_the_file_wins_when_the_board_id_differs_only_in_case(conn, tmp_path):
+    # the scout adds "Shared" first; the employer it makes collects a posting
+    scout_board(conn, "Shared (scout)", "ashby", "Shared", {"country": "CH"})
+    without_shared = '[[employer]]\nname = "File Co"\nats = "greenhouse"\nboard_id = "fileco"\n'
+    collect_store.load_employers(conn, employers_file(tmp_path, without_shared))
+    assert active_shared(conn) == [("Shared (scout)", "Shared")]
+    scout_employer = conn.execute("SELECT id FROM employers WHERE board_id = 'Shared'").fetchone()
+    conn.execute(
+        "INSERT INTO postings (employer_id, source_job_id, url, title, content_hash) "
+        "VALUES (%s, 'j1', 'https://x.test/', 't', 'h')",
+        scout_employer,
+    )
+    conn.commit()
+    # then the file lists "shared": only the file's employer stays active; the scout's is
+    # deactivated and its open posting closed, as for an employer removed from the file
+    assert collect_store.load_employers(conn, employers_file(tmp_path)) == 1
+    assert active_shared(conn) == [("Shared (file)", "shared")]
+    assert conn.execute(
+        "SELECT count(*) FROM postings WHERE closed_at IS NULL AND employer_id = %s",
+        scout_employer,
+    ).fetchone() == (0,)
+
+
+@pytest.mark.db
+def test_a_scout_board_differing_only_in_case_from_the_file_is_not_collected(conn, tmp_path):
+    path = employers_file(tmp_path)
+    collect_store.load_employers(conn, path)
+    scout_board(conn, "Shared (scout)", "ashby", "SHARED")
+    collect_store.load_employers(conn, path)
+    assert active_shared(conn) == [("Shared (file)", "shared")]
+
+
 @pytest.mark.db
 def test_the_collector_runs_without_the_scout_boards_table(conn, tmp_path):
     conn.execute("DROP TABLE scout_boards")
@@ -1276,6 +1325,17 @@ def test_cli_explore_prints_the_lines_and_the_report(conn, monkeypatch, capsys, 
     assert out[3:] == ["Added Acme AG.", "Try the cantonal job portals by hand."]
     assert "response_format" not in chat.calls[0] and prober.calls == [("greenhouse", "acme")]
     assert [t["function"]["name"] for t in chat.calls[0]["tools"]] == ["probe_board", "add_board"]
+
+
+@pytest.mark.db
+def test_cli_explore_reports_a_failed_run_and_exits_1(conn, monkeypatch, capsys, tmp_path):
+    use_database(monkeypatch, conn)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    fake_provider(monkeypatch, FakeChat([response([])]))
+    assert cli.main(["scout", "explore", "--profile", str(write_profile(tmp_path))]) == 1
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[2].startswith("explore: 1 step")
+    assert captured.err.strip() == "error: exploration failed (stopped: malformed reply)"
 
 
 @pytest.mark.db
@@ -1514,6 +1574,24 @@ def test_same_origin_board_posts_pass_and_the_password_is_needed(conn):
 
 
 @pytest.mark.db
+@pytest.mark.parametrize(
+    ("headers", "status", "end"),
+    [
+        # what a browser sends for the page's own form under `Referrer-Policy: no-referrer`
+        ({"Sec-Fetch-Site": "same-origin", "Origin": "null"}, 303, "removed"),
+        ({"Sec-Fetch-Site": "cross-site", "Origin": "http://testserver"}, 403, "added"),
+        ({"Sec-Fetch-Site": "same-site", "Origin": "null"}, 403, "added"),
+        ({"Origin": "null"}, 403, "added"),
+        ({"Origin": "https://evil.example.test"}, 403, "added"),
+    ],
+)
+def test_board_posts_as_browsers_send_them(conn, headers, status, end):
+    board = scout_board(conn, "Acme AG", "lever", "acme")
+    assert board_post(make_client(conn), board, headers=headers).status_code == status
+    assert board_status(conn, board) == end
+
+
+@pytest.mark.db
 def test_the_item_form_still_works_next_to_the_board_form(conn, seed):
     item = add_item(conn, seed)
     client = make_client(conn)
@@ -1612,6 +1690,27 @@ def test_daily_respects_the_every_days_setting(conn, monkeypatch, capsys, explor
 
 
 @pytest.mark.db
+@pytest.mark.parametrize(
+    ("ago", "runs"),
+    [
+        ("6 days 23 hours 50 minutes", True),
+        ("6 days 11 hours 50 minutes", False),
+        ("6 days", False),
+    ],
+)
+def test_daily_explore_is_due_a_little_early(conn, monkeypatch, capsys, explorer_env, ago, runs):
+    """A run that reaches the explorer a few minutes earlier than last week's must not wait
+    another day: the weekly schedule has slack."""
+    finished_exploration(conn)
+    conn.execute("UPDATE scout_explorations SET started_at = now() - %s::interval", (ago,))
+    conn.commit()
+    chat = FakeChat([final_reply("Nothing.")])
+    daily._scout_explore(conn, {}, *daily_args(monkeypatch, chat))  # every_days = 7
+    assert len(chat.calls) == (1 if runs else 0)
+    assert ("not due yet" in capsys.readouterr().out) is not runs
+
+
+@pytest.mark.db
 def test_daily_explore_never_fails_and_records_a_warning(conn, monkeypatch, capsys, explorer_env):
     chat = FakeChat([RuntimeError("secret detail")])
     totals = {}
@@ -1700,3 +1799,448 @@ def test_probe_reads_country_filter_systems_with_the_swiss_filter_only():
         assert found.ok and seen[f"acme-{ats}"] == expected_extra
         assert (found.postings, found.swiss) == (1, swiss)
         assert probe.board_extra(ats) == expected_extra
+
+
+# ---------- review fixes: bounded probes, time limit, usage, malformed replies, NUL, transactions
+
+
+class Requests:
+    """A MockTransport that records every request it receives and answers with `handler`."""
+
+    def __init__(self, handler):
+        self.urls = []
+
+        def record(request):
+            self.urls.append(str(request.url))
+            return handler(request)
+
+        self.transport = httpx.MockTransport(record)
+
+
+@pytest.fixture
+def real_client(monkeypatch):
+    """The probe's own default client (probe.probe_client and http.make_client, unchanged)
+    with only the transport replaced; also checks that probe() used the default factory."""
+    from jobfacts.collect import http
+
+    used = []
+
+    def make_client(**options):
+        used.append(options)
+        return http.make_client(**{**options, "transport": state["requests"].transport})
+
+    state = {"requests": None, "used": used}
+    monkeypatch.setattr(probe, "make_client", make_client)
+
+    def install(handler):
+        state["requests"] = Requests(handler)
+        return state["requests"]
+
+    yield install
+    assert used, "the probe did not build its client through the default factory"
+
+
+def sr_page(request, total, country="ch"):
+    offset = int(request.url.params["offset"])
+    n = max(0, min(100, total - offset))
+    content = [
+        {"id": f"j{offset + i}", "name": f"Role {offset + i}", "location": {"city": "Zug",
+         "country": country}}
+        for i in range(n)
+    ]  # fmt: skip
+    return httpx.Response(200, json={"totalFound": total, "content": content})
+
+
+def test_a_smartrecruiters_probe_reads_only_the_list_pages(real_client):
+    def handler(request):
+        if request.url.path.endswith("/postings"):
+            return sr_page(request, 150)
+        return httpx.Response(500)  # a detail request: must never be sent
+
+    requests = real_client(handler)
+    p = probe.probe("smartrecruiters", "Acme1")
+    assert (p.ok, p.postings, p.swiss, p.too_large) == (True, 150, 150, None)
+    assert len(requests.urls) == 2  # two list pages, no detail request
+    assert all("/companies/Acme1/postings?" in u and "country=ch" in u for u in requests.urls)
+    assert p.sample[0] == "Role 0 | Zug, CH"
+
+
+def test_a_smartrecruiters_probe_stops_after_one_request_on_a_large_board(real_client):
+    requests = real_client(lambda request: sr_page(request, probe.MAX_BOARD_POSTINGS + 500))
+    p = probe.probe("smartrecruiters", "Acme1")
+    assert len(requests.urls) == 1
+    assert p.ok and p.postings == 2500 and p.too_large and "2500" in p.too_large
+
+
+def test_a_smartrecruiters_board_at_the_cap_is_read_within_the_request_cap(real_client):
+    requests = real_client(lambda request: sr_page(request, probe.MAX_BOARD_POSTINGS))
+    p = probe.probe("smartrecruiters", "Acme1")
+    assert (p.ok, p.postings, p.too_large) == (True, 2000, None)
+    assert len(requests.urls) == 20 <= probe.MAX_PROBE_REQUESTS
+
+
+def test_the_smartrecruiters_collector_still_reads_every_detail():
+    from jobfacts.collect.boards import smartrecruiters
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path.endswith("/postings"):
+            return sr_page(request, 3)
+        return httpx.Response(200, json={"jobAd": {"sections": {"a": {"text": "<p>Hi.</p>"}}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        postings = smartrecruiters.fetch(client, "Acme1", {})
+    assert len(postings) == 3 and all(p.description_text == "Hi." for p in postings)
+    assert len(seen) == 4  # one list page, three detail requests
+
+
+def test_the_request_over_the_cap_is_never_sent(real_client):
+    requests = real_client(lambda request: httpx.Response(200, json={}))
+
+    def greedy(client, board_id, extra):
+        for i in range(probe.MAX_PROBE_REQUESTS + 10):
+            client.get(f"https://boards-api.greenhouse.io/v1/boards/acme/jobs?page={i}")
+        return []
+
+    p = probe.probe("greenhouse", "acme", {"greenhouse": greedy})
+    assert len(requests.urls) == probe.MAX_PROBE_REQUESTS
+    assert not p.ok and f"more than {probe.MAX_PROBE_REQUESTS} requests" in p.error
+
+
+def test_retries_count_as_requests(real_client, monkeypatch):
+    from jobfacts.collect import http
+
+    monkeypatch.setattr(http.time, "sleep", lambda seconds: None)
+    requests = real_client(lambda request: httpx.Response(503))
+
+    def retrying(client, board_id, extra):
+        for _ in range(probe.MAX_PROBE_REQUESTS):
+            with contextlib.suppress(httpx.HTTPStatusError):
+                http.get_json(client, "https://boards-api.greenhouse.io/v1/boards/acme/jobs")
+        return []
+
+    p = probe.probe("greenhouse", "acme", {"greenhouse": retrying})
+    assert len(requests.urls) == probe.MAX_PROBE_REQUESTS and not p.ok
+
+
+def test_the_probe_follows_no_redirect(real_client):
+    def handler(request):
+        if request.url.host == "acme.recruitee.com":
+            return httpx.Response(301, headers={"Location": "http://127.0.0.1:5432/internal"})
+        return httpx.Response(200, json={"offers": []})
+
+    requests = real_client(handler)
+    p = probe.probe("recruitee", "acme")
+    assert requests.urls == ["https://acme.recruitee.com/api/offers/"]
+    assert not p.ok and p.error == "redirected (HTTP 301); not followed"
+
+
+def test_the_collector_client_still_follows_redirects():
+    from jobfacts.collect import http
+
+    with http.make_client() as client:
+        assert client.follow_redirects is True
+    with http.make_client(follow_redirects=False) as client:
+        assert client.follow_redirects is False
+
+
+def test_a_full_teamtailor_read_is_too_large():
+    from jobfacts.collect.boards import teamtailor
+
+    full = [posting("T", "Zürich", n) for n in range(teamtailor.MAX_PAGES * teamtailor.PAGE_SIZE)]
+    p = probe.probe("teamtailor", "acme", {"teamtailor": fetcher_of(full)}, client_factory)
+    assert p.ok and p.too_large and "may have more" in p.too_large
+    p = probe.probe("teamtailor", "acme", {"teamtailor": fetcher_of(full[:-1])}, client_factory)
+    assert p.ok and p.too_large is None
+
+
+def test_any_board_over_the_cap_is_too_large():
+    many = [posting("T", "Zürich", n) for n in range(probe.MAX_BOARD_POSTINGS + 1)]
+    p = probe.probe("greenhouse", "acme", {"greenhouse": fetcher_of(many)}, client_factory)
+    assert p.ok and "2001 postings" in p.too_large
+
+
+@pytest.mark.db
+def test_a_too_large_board_is_reported_and_refused(conn):
+    big = Probe("smartrecruiters", "Acme1", True, 2500, too_large="the board reports 2500 postings")
+    out = add_answer(conn, [big], add_args("smartrecruiters", "Acme1"))
+    assert out["added"] is False and "too large" in out["why"] and "2500" in out["why"]
+    _, chat, _ = run_explorer(
+        conn, [calls_reply(("probe_board", probe_args("smartrecruiters", "Acme1"))), final_reply()],
+        [big],
+    )  # fmt: skip
+    answer = tool_outputs(chat)[0]
+    assert (
+        answer["exists"]
+        and "2500" in answer["too_large"]
+        and "cannot be added" in answer["too_large"]
+    )
+    assert scout_board_rows(conn) == []
+
+
+# -- the time limit --
+
+
+def test_max_minutes_default_bounds_and_errors():
+    assert ExploreLimits().max_minutes == 20
+    assert (
+        scout_profile.parse('summary = "a"\n[explore]\nmax_minutes = 1\n').explore.max_minutes == 1
+    )
+    assert (
+        scout_profile.parse('summary = "a"\n[explore]\nmax_minutes = 120\n').explore.max_minutes
+        == 120
+    )
+    for bad in ("0", "121", "true", "2.5"):
+        with pytest.raises(ProfileError, match="explore.max_minutes"):
+            scout_profile.parse(f'summary = "a"\n[explore]\nmax_minutes = {bad}\n')
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class SlowProber(FakeProber):
+    """Each probe of a board in `slow` moves the clock on by `seconds`."""
+
+    def __init__(self, clock, boards, slow, seconds):
+        super().__init__(boards)
+        self.clock, self.slow, self.seconds = clock, slow, seconds
+
+    def __call__(self, ats, board_id):
+        if board_id in self.slow:
+            self.clock.now += self.seconds
+        return super().__call__(ats, board_id)
+
+
+def timed_run(conn, replies, prober, clock, minutes=1):
+    chat = FakeChat(replies)
+    profile = replace(profile_for(), explore=ExploreLimits(max_minutes=minutes))
+    result = explore.explore(conn, profile, Explorer(chat, "m", None, None, prober, clock), "p")
+    return result, chat
+
+
+@pytest.mark.db
+def test_the_time_limit_stops_before_a_model_call(conn):
+    clock = Clock()
+    prober = SlowProber(clock, [good()], {"acme"}, 60)
+    replies = [calls_reply(("probe_board", probe_args())), final_reply("never asked")]
+    result, chat = timed_run(conn, replies, prober, clock)
+    assert len(chat.calls) == 1 and result.note == "stopped: time limit reached"
+    row = conn.execute("SELECT status, note, steps FROM scout_explorations").fetchone()
+    assert row == ("ok", "stopped: time limit reached", 1)
+
+
+@pytest.mark.db
+def test_the_time_limit_stops_between_two_tool_calls_of_one_turn(conn):
+    clock = Clock()
+    boards = [good(), good(board_id="globex"), good(board_id="initech")]
+    prober = SlowProber(clock, boards, {"globex"}, 61)
+    replies = [
+        calls_reply(("probe_board", probe_args())),
+        calls_reply(
+            ("add_board", add_args()),
+            ("probe_board", probe_args(board_id="globex")),
+            ("probe_board", probe_args(board_id="initech")),
+        ),
+        final_reply("never asked"),
+    ]
+    result, chat = timed_run(conn, replies, prober, clock)
+    assert prober.calls == [("greenhouse", "acme"), ("greenhouse", "globex")]  # not initech
+    assert len(chat.calls) == 2 and result.note == "stopped: time limit reached"
+    assert result.added == ["Acme AG"] and len(scout_board_rows(conn)) == 1
+    assert conn.execute("SELECT status FROM scout_explorations").fetchone() == ("ok",)
+
+
+@pytest.mark.db
+def test_the_time_limit_is_checked_before_the_first_model_call(conn):
+    times = iter([0.0, 61.0])  # the deadline is set at 0; the first check comes after it
+    result, chat = timed_run(conn, [final_reply()], FakeProber(), lambda: next(times))
+    assert chat.calls == [] and result.note == "stopped: time limit reached"
+
+
+# -- usage --
+
+
+@pytest.mark.db
+def test_a_provider_without_usage_is_stopped_by_the_budget(conn):
+    replies = [
+        calls_reply(("probe_board", probe_args(board_id=f"b{i}")), usage=None) for i in range(5)
+    ]
+    result, chat, _ = run_explorer(conn, replies, limits=ExploreLimits(max_tokens=2000))
+    assert result.note == "stopped: token budget reached" and len(chat.calls) < 5
+    assert result.input_tokens + result.output_tokens >= 2000
+
+
+@pytest.mark.db
+def test_a_missing_prompt_count_is_estimated_and_a_present_completion_count_kept(conn):
+    result, chat, _ = run_explorer(conn, [final_reply("done", usage=(None, 7))])
+    sent = {"messages": chat.calls[0]["messages"], "tools": chat.calls[0]["tools"]}
+    assert result.input_tokens == -(-len(json.dumps(sent, ensure_ascii=False)) // 3)
+    assert result.output_tokens == 7
+
+
+# -- malformed replies --
+
+
+def response(choices, usage=None):
+    return SimpleNamespace(choices=choices, usage=usage)
+
+
+def choice(message, finish_reason="stop"):
+    return SimpleNamespace(message=message, finish_reason=finish_reason)
+
+
+def last_row(conn):
+    return conn.execute(
+        "SELECT status, note, finished_at IS NOT NULL FROM scout_explorations"
+    ).fetchone()
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("bad", [response([]), response(None), response([choice(None)])])
+def test_a_reply_without_a_message_fails_the_run_cleanly(conn, bad):
+    replies = [calls_reply(("probe_board", probe_args()), ("add_board", add_args())), bad]
+    with pytest.raises(explore.ExplorationFailed, match="malformed reply") as raised:
+        run_explorer(conn, replies, [good()])
+    assert last_row(conn) == ("failed", "stopped: malformed reply", True)
+    assert len(scout_board_rows(conn)) == 1  # the board added before stays
+    assert raised.value.result.added == ["Acme AG"] and raised.value.result.steps == 2
+
+
+@pytest.mark.db
+@pytest.mark.parametrize(
+    "function",
+    [None, SimpleNamespace(name=None, arguments="{}"), SimpleNamespace(name="x", arguments={})],
+)
+def test_a_tool_call_without_a_usable_function_is_answered_and_the_loop_goes_on(conn, function):
+    broken = SimpleNamespace(id="call_9", function=function)
+    message = SimpleNamespace(content=None, tool_calls=[broken])
+    replies = [response([choice(message)]), final_reply("done")]
+    result, chat, _ = run_explorer(conn, replies)
+    assert tool_outputs(chat) == [{"error": "malformed tool call"}]
+    assistant = chat.calls[1]["messages"][2]
+    call = assistant["tool_calls"][0]
+    assert call["id"] == "call_9" and isinstance(call["function"]["name"], str)
+    assert isinstance(call["function"]["arguments"], str)
+    assert result.report == "done" and last_row(conn) == ("ok", None, True)
+
+
+@pytest.mark.db
+def test_a_tool_call_without_an_id_fails_the_run(conn):
+    no_id = SimpleNamespace(id=None, function=SimpleNamespace(name="probe_board", arguments="{}"))
+    message = SimpleNamespace(
+        content=None, tool_calls=[tool_call("probe_board", probe_args(), "c1"), no_id]
+    )
+    with pytest.raises(explore.ExplorationFailed):
+        run_explorer(conn, [response([choice(message)])], [good()])
+    assert last_row(conn) == ("failed", "stopped: malformed reply", True)
+
+
+@pytest.mark.db
+def test_a_reply_cut_off_without_tool_calls_fails_the_run(conn):
+    message = SimpleNamespace(content="I added Acme and then I was about to", tool_calls=None)
+    with pytest.raises(explore.ExplorationFailed, match="cut off"):
+        run_explorer(conn, [response([choice(message, "length")])])
+    assert last_row(conn) == ("failed", "stopped: reply cut off", True)
+
+
+@pytest.mark.db
+def test_daily_reports_a_malformed_reply_as_a_warning_and_explores_again(
+    conn, monkeypatch, capsys, explorer_env
+):
+    totals = {}
+    daily._scout_explore(conn, totals, *daily_args(monkeypatch, FakeChat([response([])])))
+    out = capsys.readouterr().out
+    assert "warning: explore failed (stopped: malformed reply)" in out
+    assert totals == {"warnings": ["explore failed (stopped: malformed reply)"]}
+    assert store.last_ok_exploration_at(conn) is None  # so the next daily run explores again
+
+
+@pytest.mark.db
+def test_daily_counts_the_boards_added_before_a_failed_reply(
+    conn, monkeypatch, capsys, explorer_env
+):
+    monkeypatch.setattr(probe, "probe", FakeProber([good()]))
+    chat = FakeChat(
+        [calls_reply(("probe_board", probe_args()), ("add_board", add_args())), response([])]
+    )
+    totals = {}
+    daily._scout_explore(conn, totals, *daily_args(monkeypatch, chat))
+    out = capsys.readouterr().out
+    assert "1 board added (Acme AG)" in out  # the run's line is still printed
+    assert "warning: explore failed (stopped: malformed reply)" in out
+    assert totals == {"warnings": ["explore failed (stopped: malformed reply)"], "scout_boards": 1}
+
+
+# -- NUL characters --
+
+
+@pytest.mark.db
+def test_nul_characters_are_dropped_from_an_added_board(conn):
+    found = Probe("greenhouse", "acme", True, 3, 1, ["Data\x00 Engineer | Zürich"])
+    out = add_answer(conn, [found], add_args(name="Ac\x00me AG", reason="Fits\x00 well."))
+    assert out == {"added": True}
+    row = scout_board_rows(conn)[0]
+    assert (row[0], row[4], row[7]) == ("Acme AG", "Fits well.", ["Data Engineer | Zürich"])
+
+
+@pytest.mark.db
+def test_a_closing_report_with_a_nul_character_ends_the_run_ok(conn):
+    result, _, _ = run_explorer(conn, [final_reply("Added\x00 nothing.")])
+    row = conn.execute("SELECT status, report FROM scout_explorations").fetchone()
+    assert row == ("ok", "Added nothing.")
+
+
+@pytest.mark.db
+def test_the_store_drops_nul_characters_inside_json_values(conn):
+    run_id = store.start_exploration(conn, "p\x00", "m")
+    store.add_board(
+        conn, run_id, name="A", ats="lever", board_id="a", extra={"k\x00": ["v\x00"]},
+        reason="r", postings_seen=1, swiss_seen=1, sample_titles=[],
+    )  # fmt: skip
+    assert conn.execute("SELECT extra FROM scout_boards").fetchone() == ({"k": ["v"]},)
+    assert conn.execute("SELECT provider FROM scout_explorations").fetchone() == ("p",)
+
+
+@pytest.mark.db
+def test_a_closing_report_with_half_a_character_ends_the_run_ok(conn):
+    # "\ud800" is half of a two-part character (a lone surrogate): JSON can carry it, UTF-8
+    # and so PostgreSQL cannot, and the write of the report must not leave the run "running"
+    result, _, _ = run_explorer(conn, [final_reply("Done \ud800 here.")])
+    assert result.report == "Done \ud800 here."
+    row = conn.execute("SELECT status, report FROM scout_explorations").fetchone()
+    assert row == ("ok", "Done ? here.")
+
+
+# -- transactions --
+
+
+@pytest.mark.db
+def test_no_transaction_is_open_during_a_model_call(conn):
+    from psycopg.pq import TransactionStatus
+
+    states = []
+
+    class Recording(FakeChat):
+        def _create(self, **kwargs):
+            states.append(conn.info.transaction_status)
+            return super()._create(**kwargs)
+
+    chat = Recording(
+        [
+            calls_reply(("web_search", {"query": "acme"})),
+            calls_reply(("probe_board", probe_args())),
+            calls_reply(("add_board", add_args()), ("probe_board", probe_args(board_id="globex"))),
+            final_reply("done"),
+        ]
+    )
+    explorer = Explorer(chat, "m", None, FakeSearcher(), FakeProber([good()]))
+    result = explore.explore(conn, profile_for(), explorer, "p")
+    assert result.added == ["Acme AG"] and len(states) == 4
+    assert states == [TransactionStatus.IDLE] * 4

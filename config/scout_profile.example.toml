@@ -34,3 +34,4 @@ max_tokens = 300000
 # max_probes = 40         # boards read to check them (1 to 100)
 # max_new_boards = 5      # boards added per exploration (0 to 20)
 # every_days = 7          # the daily run explores when the last good run is older than this
+# max_minutes = 20        # wall-clock minutes per exploration (1 to 120)

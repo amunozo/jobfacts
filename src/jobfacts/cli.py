@@ -10,6 +10,9 @@ from jobfacts import db, embed, search
 from jobfacts.collect.run import collect
 from jobfacts.testset import HOLDOUT_SEED
 
+# `scout show --all`: at most this many answered and not-a-fit items; those to decide are all shown
+SCOUT_ITEMS_SHOWN = 200
+
 
 def _csv(value: str | None) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()] if value else []
@@ -100,11 +103,18 @@ def _scout_explore(args) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 2
     explorer = explore.make_explorer(client, model, provider.params)
+    failure = None
     with db.connect() as conn:
-        result = explore.explore(conn, profile, explorer, provider.name)
+        try:
+            result = explore.explore(conn, profile, explorer, provider.name)
+        except explore.ExplorationFailed as error:  # recorded as failed; show the run so far
+            result, failure = error.result, error
     print(f"provider: {provider.name}, model: {model}")
     print(explore.search_line(explorer))
     print(result.line())
+    if failure:
+        print(f"error: exploration failed ({failure})", file=sys.stderr)
+        return 1
     if result.report:
         print(result.report)
     return 0
@@ -125,7 +135,7 @@ def _scout(args) -> int:
 
     if args.action == "show":
         with db.connect() as conn:
-            items = store.list_items(conn)
+            items = store.list_items_to_show(conn, SCOUT_ITEMS_SHOWN)
         if not args.all:
             items = [i for i in items if i["decision"] is None and i["fit"] != "no"]
         print(_scout_table(items))

@@ -58,7 +58,7 @@ LEVELS = [
 WORK_MODE_CHOICES = search.WORK_MODES
 RUNS_SHOWN = 30
 ZURICH = ZoneInfo("Europe/Zurich")
-SCOUT_ITEMS_SHOWN = 200
+SCOUT_ITEMS_SHOWN = 200  # answered and not-a-fit items; those still to decide are all shown
 SCOUT_BODY_MAX = 1000  # bytes; the form sends one short field
 SCOUT_DECISIONS = {"yes": "yes", "no": "no", "clear": None}
 SCOUT_BOARD_ACTIONS = {"remove": "removed", "restore": "added"}
@@ -84,10 +84,18 @@ def safe_url(url: str | None) -> str | None:
 
 def same_site_post(sec_fetch_site: str | None, origin: str | None, host: str | None) -> bool:
     """May this form post be accepted? The browser sends Basic-auth credentials on cross-site
-    posts too, so refuse one that the browser marks cross-site (`Sec-Fetch-Site` other than
-    same-origin or none) or whose `Origin` names another host:port than the `Host` header.
-    A request with neither header (curl, old browsers) passes; it is not a browser attack."""
-    if sec_fetch_site is not None and sec_fetch_site.strip().lower() not in ("same-origin", "none"):
+    posts too, so a post must come from this site.
+
+    `Sec-Fetch-Site: same-origin` is accepted whatever `Origin` says: our pages send
+    `Referrer-Policy: no-referrer`, under which browsers send `Origin: null` even on a
+    same-origin form post, and page scripts cannot set `Sec-Fetch-Site`. Any other value
+    except `none` is refused. Without it (or with `none`), `Origin` must name the `Host`
+    header's host:port (`null` is refused); a request with neither header (curl, a script)
+    passes, as it carries no browser's saved password."""
+    site = None if sec_fetch_site is None else sec_fetch_site.strip().lower()
+    if site == "same-origin":
+        return True
+    if site is not None and site != "none":
         return False
     if origin is not None:
         origin_host = urlsplit(origin).netloc if origin.strip().lower() != "null" else ""
@@ -496,7 +504,7 @@ def create_app(
     def scout():
         try:
             with connection_source() as conn, conn.transaction():
-                items = scout_store.list_items(conn, SCOUT_ITEMS_SHOWN)
+                items = scout_store.list_items_to_show(conn, SCOUT_ITEMS_SHOWN)
                 run = scout_store.last_run(conn)
         except pg_errors.UndefinedTable:  # not migrated yet: same as nothing recorded
             items, run = [], None

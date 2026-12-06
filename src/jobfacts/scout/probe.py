@@ -1,6 +1,8 @@
 """Read a candidate board with the existing collectors, safely.
 
-Board ids come from a model and go into URLs, so they are validated before any request.
+Board ids come from a model and go into URLs, so they are validated before any request. The
+probe's client follows no redirect (the hosts stay the fixed job-board hosts) and sends at most
+MAX_PROBE_REQUESTS requests, whatever the board answers.
 """
 
 import re
@@ -8,7 +10,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from jobfacts.collect.boards import BOARDS
+from jobfacts.collect.boards import BOARDS, smartrecruiters, teamtailor
 from jobfacts.collect.http import make_client
 from jobfacts.collect.posting import BoardRead
 from jobfacts.collect.store import COUNTRY_FILTER_ATS
@@ -24,6 +26,10 @@ _HOST_ID = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _PATH_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
 
 MAX_BOARD_POSTINGS = 2000
+# A backstop on top of the per-system bounds. A legitimate probe of a 2,000-posting board needs
+# at most 20 requests (20 SmartRecruiters list pages of 100, or 20 Teamtailor feed pages); the
+# other systems answer in one. 5 more leave room for a few retries, which count as requests.
+MAX_PROBE_REQUESTS = 25
 MAX_SAMPLE = 8
 SAMPLE_CHARS = 160
 
@@ -52,23 +58,82 @@ class Probe:
     swiss: int = 0
     sample: list[str] = field(default_factory=list)
     error: str | None = None
+    too_large: str | None = None  # why the board cannot be added, for the model
+
+
+class RequestLimit(Exception):
+    """The probe would send more than MAX_PROBE_REQUESTS requests."""
+
+
+class Redirected(Exception):
+    def __init__(self, status: int):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+def probe_client(transport=None) -> httpx.Client:
+    """The probe's client: no redirects, and the request over the cap is never sent (an httpx
+    request hook runs before each send, retries included). `transport` is for tests."""
+    sent = 0
+
+    def count(request):
+        nonlocal sent
+        sent += 1
+        if sent > MAX_PROBE_REQUESTS:
+            raise RequestLimit
+
+    def no_redirect(response):
+        # Whatever the reader does with the answer, a redirect is never followed.
+        if response.is_redirect:
+            raise Redirected(response.status_code)
+
+    return make_client(
+        follow_redirects=False,
+        transport=transport,
+        event_hooks={"request": [count], "response": [no_redirect]},
+    )
+
+
+def _smartrecruiters_list(client, board_id: str, extra: dict):
+    # The list pages only: the collector's fetch adds one detail request per posting.
+    return smartrecruiters.list_postings(client, board_id, extra, MAX_BOARD_POSTINGS)
+
+
+def readers() -> dict:
+    """The collector's readers, with a list-only read for SmartRecruiters."""
+    return {**BOARDS, "smartrecruiters": _smartrecruiters_list}
 
 
 def probe(ats: str, board_id: str, fetchers=None, client_factory=None) -> Probe:
     """Read the board once and count its postings. Never raises."""
-    fetchers = BOARDS if fetchers is None else fetchers
+    fetchers = readers() if fetchers is None else fetchers
     if ats not in PROBE_ATS or ats not in fetchers:
         return Probe(ats, board_id, False, error=f"unknown ats {ats!r}")
     if not valid_board_id(ats, board_id):
         return Probe(ats, board_id, False, error="invalid board id for this ats")
     try:
-        with (client_factory or make_client)() as client:
+        with (client_factory or probe_client)() as client:
             result = fetchers[ats](client, board_id, board_extra(ats))
+    except smartrecruiters.TooManyPostings as error:
+        why = f"the board reports {error.total} postings; the limit is {MAX_BOARD_POSTINGS}"
+        return Probe(ats, board_id, True, error.total, too_large=why)
+    except RequestLimit:
+        error = f"board not read: more than {MAX_PROBE_REQUESTS} requests needed"
+        return Probe(ats, board_id, False, error=error)
+    except Redirected as error:
+        return Probe(ats, board_id, False, error=f"redirected (HTTP {error.status}); not followed")
     except httpx.HTTPStatusError as error:
         return Probe(ats, board_id, False, error=f"HTTP {error.response.status_code}")
     except Exception as error:  # noqa: BLE001 - any failure means "board not read"
         return Probe(ats, board_id, False, error=type(error).__name__)
     postings = result.postings if isinstance(result, BoardRead) else list(result)
+    too_large = None
+    if ats == "teamtailor" and len(postings) >= teamtailor.MAX_PAGES * teamtailor.PAGE_SIZE:
+        # The feed has no total and the reader stops after MAX_PAGES full pages: the board
+        # may have more postings than were read.
+        too_large = f"the reader stopped at {len(postings)} postings; the board may have more"
+    elif len(postings) > MAX_BOARD_POSTINGS:
+        too_large = f"the board has {len(postings)} postings; the limit is {MAX_BOARD_POSTINGS}"
     # With the country filter every posting returned is Swiss, however its location is written.
     filtered = bool(board_extra(ats))
     flags = [
@@ -76,4 +141,6 @@ def probe(ats: str, board_id: str, fetchers=None, client_factory=None) -> Probe:
     ]
     order = sorted(range(len(postings)), key=lambda i: not flags[i])  # stable: Swiss first
     sample = [f"{postings[i].title} | {postings[i].location_raw}"[:SAMPLE_CHARS] for i in order]
-    return Probe(ats, board_id, True, len(postings), sum(flags), sample[:MAX_SAMPLE])
+    return Probe(
+        ats, board_id, True, len(postings), sum(flags), sample[:MAX_SAMPLE], too_large=too_large
+    )

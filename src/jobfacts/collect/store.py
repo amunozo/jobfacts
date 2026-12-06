@@ -55,8 +55,11 @@ def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE) -> int
             (entry["name"], entry["ats"], entry["board_id"], json.dumps(extra)),
         )
         keys.append((entry["ats"], entry["board_id"]))
+    # Board ids are compared without case: job-board systems mostly ignore it, so "Acme" and
+    # "acme" are the same board, and collecting both would store every posting twice.
+    in_file = {(ats, board_id.lower()) for ats, board_id in keys}
     for name, ats, board_id, extra in _scout_boards(conn):
-        if (ats, board_id) in keys:  # the file wins: its name and options stay
+        if (ats, board_id.lower()) in in_file:  # the file wins: its name and options stay
             continue
         conn.execute(
             "INSERT INTO employers (name, ats, board_id, extra, active) "

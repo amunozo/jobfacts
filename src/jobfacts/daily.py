@@ -5,6 +5,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 
 import psycopg
@@ -15,6 +16,9 @@ from jobfacts.collect.run import collect
 REPO_ROOT = (
     Path(__file__).resolve().parents[2]
 )  # holds docker-compose.yml (same base as migrations)
+# The explorer starts after a collection of varying length; without slack a run that gets
+# there a few minutes earlier than last week's would wait a whole extra day.
+EXPLORE_SLACK = timedelta(hours=12)
 
 
 class StepFailed(Exception):
@@ -193,23 +197,40 @@ def _scout_triage(conn, totals: dict, profile, provider, model: str, client) -> 
     print(f"provider: {provider.name}, model: {model}")
     print(summary.line())
     totals["scout"] = summary.triaged
+    if summary.errors:
+        # A provider that is down or a wrong key fails each posting instead of raising. Counts
+        # and the fixed note only: the provider's error messages can hold request details.
+        warning = f"scout: {summary.errors} of {summary.candidates} postings failed"
+        if summary.note:
+            warning += f" ({summary.note})"
+        print(f"warning: {warning}")
+        totals.setdefault("warnings", []).append(warning)
 
 
 def _scout_explore(conn, totals: dict, profile, provider, model: str, client) -> None:
-    """Explore when the last good exploration is older than `every_days` (or there is none)."""
-    from datetime import UTC, datetime, timedelta
+    """Explore when the last good exploration is older than `every_days` less EXPLORE_SLACK
+    (or there is none)."""
+    from datetime import UTC, datetime
 
     from jobfacts.scout import explore, store
 
     try:
         last = store.last_ok_exploration_at(conn)
-        if last is not None and datetime.now(UTC) - last < timedelta(
-            days=profile.explore.every_days
-        ):
+        due_after = timedelta(days=profile.explore.every_days) - EXPLORE_SLACK
+        if last is not None and datetime.now(UTC) - last < due_after:
             print("explore: not due yet")
             return
         explorer = explore.make_explorer(client, model, provider.params)
         result = explore.explore(conn, profile, explorer, provider.name)
+    except explore.ExplorationFailed as error:
+        # Already recorded as failed, so the next daily run explores again. The note is one
+        # of the fixed texts in explore.py; boards added before the bad reply stay.
+        print(error.result.line())
+        print(f"warning: explore failed ({error})")
+        totals.setdefault("warnings", []).append(f"explore failed ({error})")
+        if error.result.added:
+            totals["scout_boards"] = len(error.result.added)
+        return
     except Exception as error:
         conn.rollback()
         name = type(error).__name__

@@ -4,6 +4,17 @@ from jobfacts.collect.http import get_json
 from jobfacts.collect.posting import Posting, parse_time
 from jobfacts.text import html_to_text
 
+PAGE_SIZE = 100
+
+
+class TooManyPostings(Exception):
+    """The board lists more postings than the caller's limit; raised before reading past the
+    first page, so a check needs one request."""
+
+    def __init__(self, total: int):
+        super().__init__(f"{total} postings")
+        self.total = total
+
 
 def parse_list_item(item: dict, board_id: str) -> Posting:
     location = item.get("location") or {}
@@ -30,22 +41,40 @@ def parse_detail_text(detail: dict) -> str:
     return "\n\n".join(parts)
 
 
-def fetch(client, board_id: str, extra: dict) -> list[Posting]:
+def _base(board_id: str) -> str:
+    return f"https://api.smartrecruiters.com/v1/companies/{board_id}/postings"
+
+
+def list_items(client, board_id: str, extra: dict, max_total: int | None = None) -> list[dict]:
+    """Every list page, without the detail requests. With `max_total`, a board whose first page
+    reports more postings raises TooManyPostings before the second page."""
     items, offset = [], 0
-    base = f"https://api.smartrecruiters.com/v1/companies/{board_id}/postings"
     # Optional per-employer country: the API filters, on every page.
     country = f"&country={extra['country'].lower()}" if extra.get("country") else ""
     while True:
-        data = get_json(client, f"{base}?limit=100&offset={offset}{country}")
+        data = get_json(client, f"{_base(board_id)}?limit={PAGE_SIZE}&offset={offset}{country}")
+        if max_total is not None and offset == 0 and data.get("totalFound", 0) > max_total:
+            raise TooManyPostings(data["totalFound"])
         items.extend(data.get("content", []))
-        offset += 100
+        offset += PAGE_SIZE
         if offset >= data.get("totalFound", 0) or not data.get("content"):
             break
+    return items
+
+
+def list_postings(client, board_id: str, extra: dict, max_total: int | None = None):
+    """Titles and locations only (no descriptions): what the scout's probe needs."""
+    return [
+        parse_list_item(item, board_id) for item in list_items(client, board_id, extra, max_total)
+    ]
+
+
+def fetch(client, board_id: str, extra: dict) -> list[Posting]:
     postings = []
-    for item in items:
+    for item in list_items(client, board_id, extra):
         posting = parse_list_item(item, board_id)
         # A failed detail request raises: the board then counts as failed, nothing closes.
-        detail = get_json(client, f"{base}/{item['id']}")
+        detail = get_json(client, f"{_base(board_id)}/{item['id']}")
         text = parse_detail_text(detail)
         postings.append(
             Posting(**{**posting.__dict__, "description_text": text}) if text else posting

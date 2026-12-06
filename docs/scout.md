@@ -4,7 +4,8 @@ The scout looks at new postings for one person and says which ones deserve that 
 attention, with the posting sentences that support each verdict. The person then answers yes
 or no on a page.
 
-**Status (5 December 2026): the code and its tests exist. Both the triage and the explorer have
+**Status (6 December 2026): the code and its tests exist, and the findings of a code review
+are fixed. Both the triage and the explorer have
 run end to end only against a stand-in model server with invented postings and an invented
 board, never against real postings, a real model, the Brave API or a real job board. No
 accuracy, cost or usefulness has been measured.** It finds,
@@ -71,7 +72,8 @@ printed.
   at most one posting. Three errors in a row also end the run (a provider that is down would
   otherwise be asked about every posting); the next run tries again.
 - **Repair, per posting:** if the answer is not valid, the model is told why and asked once
-  more. A second invalid answer is an error for that posting.
+  more. A second invalid answer is an error for that posting. A reply with no text at all
+  (some providers answer an error that way) counts as an invalid answer too.
 
 ### When a posting is judged again
 
@@ -83,7 +85,10 @@ only the filters does not judge anything again.
 
 - at most `max_postings` postings per run (default 20);
 - at most 12,000 characters of each posting are sent, and at most 500 tokens are asked back;
-- the run stops when input plus output tokens reach `max_tokens` (default 300,000).
+- the run stops when input plus output tokens reach `max_tokens` (default 300,000). When a
+  provider does not report its token counts, or reports 0 for text that is not empty, they
+  are estimated from the length of the text (1 token per 3 characters, rounded up, which is
+  on the high side). A provider that reports wrong counts above zero is believed.
 
 Cost is reported in tokens, not in a currency: prices differ per provider and change.
 
@@ -123,12 +128,28 @@ profile is personal, so keep it short and leave out anything that should not lea
 `GET /scout` (behind the same password as the rest) lists the verdicts in four groups: to
 decide (strong first), yes, no, and "not a fit" (folded). Each shows the verdict, the model's
 sentence, the quotes and a link to the posting. Yes, No and Undo are small forms that post to
-`POST /scout/{id}`; the page has no JavaScript.
+`POST /scout/{id}`; the page has no JavaScript. Every item still to decide is always listed;
+of the answered and "not a fit" items the newest 200 are.
 
 This is the first page that changes data, so it checks where a request comes from. A browser
 sends the saved password along with a form posted from any other site, which would let another
-page press the buttons (cross-site request forgery). The server therefore refuses a POST whose
-`Sec-Fetch-Site` or `Origin` header shows it came from elsewhere.
+page press the buttons (cross-site request forgery). The server therefore accepts a POST only
+when the browser says it comes from this site:
+
+- Browsers add the header `Sec-Fetch-Site` to every request sent over HTTPS (or to
+  `localhost`), and a page's scripts cannot set it. `same-origin` is accepted; any other value is refused (`none`, a request typed by the
+  user, goes on to the next check).
+- Without that header, `Origin` must name this host. A request with neither header (curl, a
+  script) is accepted: it is not a browser carrying someone's saved password.
+
+`Origin` alone would not work here. The pages send `Referrer-Policy: no-referrer`, so that job
+sites do not learn where a click came from, and under that policy browsers send `Origin: null`
+even with a form posted from the same site. That is why `Sec-Fetch-Site` is checked first.
+The price: the buttons are refused where the browser sends no `Sec-Fetch-Site`, that is in a
+browser too old for it (Safari before 16.4, of 2023) and over plain HTTP to anything but
+`localhost`. The deployed pages are HTTPS only. Checked on 6 December 2026 with a headless Chromium-based browser against
+the real handler: the post arrives with `Origin: null` and `Sec-Fetch-Site: same-origin` and
+is accepted; before the fix the same post was refused.
 
 The yes / no answers are the start of an evaluation: after some weeks, the share of "strong"
 verdicts answered yes is the scout's measured precision.
@@ -138,7 +159,9 @@ verdicts answered yes is the scout's measured precision.
 `jobfacts daily` gets a last step, `scout`. Without `JOBFACTS_SCOUT_PROFILE` it prints that the
 scout is off. With it, it runs one scout run. Like the embedding step, it never fails the daily
 run: a missing key, an unreadable profile or a provider error prints a warning and is recorded
-in the run's warnings.
+in the run's warnings. A provider that is down, or a wrong key, fails each posting rather than
+the step; the run then records how many failed (`scout: 3 of 20 postings failed (stopped: 3
+errors in a row)`), without the provider's own error text.
 
 On the server the profile lives in a `private/` folder in the repository folder, mounted
 read-only into the containers; `private/` is git-ignored and kept out of the image. Create the
@@ -184,8 +207,27 @@ tool's name and arguments; the program runs it and sends the result back as the 
 3. Code runs each call and sends each result back.
 4. Steps 2 and 3 repeat until the model replies with a plain-text report instead of a tool
    call, or a limit is reached: model calls (`max_steps`, default 25), tokens (`max_tokens`,
-   default 200,000), searches (15), probes (40) and boards added per run (5). The limits are
-   in the profile's `[explore]` table.
+   default 200,000), minutes (`max_minutes`, default 20), searches (15), probes (40) and
+   boards added per run (5). The limits are in the profile's `[explore]` table.
+
+The token budget is checked before each model call and the time limit before each model call
+and each tool call, so a run can pass either by one call. In minutes that can be several: a
+model call is tried up to three times with a 120-second timeout (about 6 minutes), and a probe
+sends up to 25 requests with a 20-second timeout each (about 9 minutes in the worst case). Token counts a provider does
+not report are estimated as in step 1. No database transaction stays open while the program
+waits for the model.
+
+### How a run ends
+
+| What happens | Recorded as | Next exploration |
+|---|---|---|
+| the model writes its report | ok | after `every_days` |
+| a limit is reached (steps, tokens, minutes) | ok, with a note | after `every_days` |
+| the reply is malformed (no message, a tool call without an id) or cut off at the output limit | failed, with a note | at the next daily run |
+| the provider or the database fails | failed | at the next daily run |
+
+Boards added before a failure stay. A tool call the program cannot read, but which has an id,
+is answered with an error and the loop goes on.
 
 ### What code checks before a board is added
 
@@ -194,21 +236,44 @@ The model's word is never enough. `add_board` succeeds only if:
 - the board was read successfully by `probe_board` in this same run (the numbers stored are
   the probe's, not the model's);
 - it has at least one posting in Switzerland and at most 2,000 postings;
-- it is not collected already, and the owner has not removed it before;
+- it is not collected already (board ids are compared without upper and lower case), and the
+  owner has not removed it on `/scout` before;
 - the run has added fewer than `max_new_boards` boards, and the scout has fewer than 50 active
   boards in total.
 
 Board ids come from a model and become part of a web address, so only letters, digits, `-`
-and `_` are accepted (no dots or slashes), and requests go only to the fixed hosts of the
-supported job-board systems. Workday is excluded: it is added by hand after a terms check.
+and `_` are accepted (no dots or slashes). Workday is excluded: it is added by hand after a
+terms check.
+
+A probe is bounded, whatever the board answers:
+
+- **No redirects.** A redirect is an answer that says "ask this other address instead". The
+  probe never follows one (the board then counts as not read), so its requests go only to the
+  fixed hosts of the supported job-board systems.
+- **At most 25 requests per board.** The request over the limit is not sent. A board of 2,000
+  postings needs at most 20.
+- **SmartRecruiters is probed from its list pages only** (titles and locations, 100 postings
+  per request), and the probe stops after the first page when the board reports more than
+  2,000 postings. A Teamtailor feed gives no total, so a board whose read fills all 20 pages
+  counts as too large.
+
 On SmartRecruiters and Ashby, a board is probed and later collected with the country filter,
-so only its Swiss postings are read (SmartRecruiters needs one request per posting, and a large
-employer has thousands worldwide).
+so only its Swiss postings are read (the daily collector needs one request per SmartRecruiters
+posting for the description, and a large employer has thousands worldwide).
+
+The daily collector, which reads an added board from the next run on, follows redirects as it
+does for every board in `config/employers.toml`.
+
+An employer deleted from `config/employers.toml` can be added again when its board passes these
+checks (a board that stopped answering does not). To keep an added board out for good, remove
+it on `/scout`.
 
 ### Where added boards live
 
 In the table `scout_boards` (migration `012_scout_boards.sql`), not in `config/employers.toml`.
-The collector reads both: the file first, then the scout's boards. The `/scout` page lists them
+The collector reads both: the file first, then the scout's boards. A scout board that is also
+in the file is skipped, compared without upper and lower case, so the file wins and no board is
+read twice. The `/scout` page lists them
 with the model's reason, the counts and sample titles, and a **Remove** button. A removed board
 is no longer read, its open postings are closed at the next run, and the explorer does not add
 it again.
@@ -227,15 +292,19 @@ uv run jobfacts scout boards    # the boards the scout added or the owner remove
 ```
 
 In `jobfacts daily` the explorer runs after the triage when the last successful exploration is
-older than `every_days` (default 7). Like the rest of the scout step it never fails the daily
-run.
+older than `every_days` (default 7) less 12 hours. The explorer starts after a collection of
+varying length; without the slack, a run that gets there a few minutes earlier than last week's
+would wait one more day. Like the rest of the scout step it never fails the daily run, and
+`max_minutes` keeps it far from the daily job's time limit.
 
 ### What is sent where
 
 The search queries go to Brave; they are written by the model and can contain words from the
 profile. Search results and board contents are text from the open web: the prompt tells the
 model to treat them as data, and nothing in them can add a board without passing the checks
-above.
+above. Characters that PostgreSQL text cannot hold (NUL, and half characters called lone
+surrogates) are removed or replaced in everything the scout stores, so one in a reply or a
+board cannot stop a run.
 
 ### What this changes in the project's rules
 

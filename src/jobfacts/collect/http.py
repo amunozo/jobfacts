@@ -7,11 +7,14 @@ import httpx
 USER_AGENT = "jobfacts/0.1 (personal research project; polite daily collector)"
 
 
-def make_client() -> httpx.Client:
+def make_client(follow_redirects: bool = True, **options) -> httpx.Client:
+    """The collector follows redirects; the scout's probe passes False (its hosts are fixed).
+    `options` go to httpx.Client as they are (for example event_hooks or transport)."""
     return httpx.Client(
         headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
         timeout=httpx.Timeout(20.0),
-        follow_redirects=True,
+        follow_redirects=follow_redirects,
+        **options,
     )
 
 

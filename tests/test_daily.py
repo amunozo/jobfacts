@@ -300,8 +300,49 @@ def test_scout_step_runs_and_reports(monkeypatch, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "provider: deepseek, model: model-x" in out
     assert "scout: 3 candidates, 2 verdicts (2 strong), 1 error, 150 tokens" in out
-    assert totals == {"scout": 2}
+    assert "warning: scout: 1 of 3 postings failed" in out
+    assert totals == {"scout": 2, "warnings": ["scout: 1 of 3 postings failed"]}
     assert seen["provider"] == "deepseek" and seen["params"] == provider.params
+
+
+def scout_with_summary(monkeypatch, tmp_path, summary):
+    """Run the real scout step with run_scout replaced by one that returns `summary`."""
+    from jobfacts.scout import providers, run
+
+    path = tmp_path / "profile.toml"
+    path.write_text('summary = "Invented candidate."', encoding="utf-8")
+    monkeypatch.setenv("JOBFACTS_SCOUT_PROFILE", str(path))
+    monkeypatch.setattr(providers, "from_env", lambda: (providers.PROVIDERS[1], "m", object()))
+    monkeypatch.setattr(run, "run_scout", lambda *a, **k: summary)
+
+
+def test_a_provider_that_fails_every_posting_is_a_warning_not_a_failure(
+    monkeypatch, capsys, tmp_path
+):
+    from jobfacts.scout.run import ERRORS_NOTE, Summary
+
+    calls = []
+    fake_steps(monkeypatch, calls)
+    monkeypatch.setattr(daily, "_scout", REAL_SCOUT_STEP)
+    scout_with_summary(monkeypatch, tmp_path, Summary(1, candidates=20, errors=3, note=ERRORS_NOTE))
+    recorded = {}
+    monkeypatch.setattr(monitor, "finish_run", lambda c, r, totals, step: recorded.update(totals))
+    assert daily.run_daily() == 0
+    out = capsys.readouterr().out
+    warning = "scout: 3 of 20 postings failed (stopped: 3 errors in a row)"
+    assert f"warning: {warning}" in out
+    assert "scout: 20 candidates, 0 verdicts, 3 errors" in out and "5 embedded" in out
+    assert recorded["warnings"] == [warning] and recorded["scout"] == 0
+
+
+def test_a_scout_run_without_errors_records_no_warning(monkeypatch, capsys, tmp_path):
+    from jobfacts.scout.run import Summary
+
+    scout_with_summary(monkeypatch, tmp_path, Summary(1, 4, 4, 0, 10, 5, {"possible": 4}))
+    totals = {}
+    daily._scout(RecordingConn(), totals)
+    assert "warning" not in capsys.readouterr().out
+    assert totals == {"scout": 4}
 
 
 @pytest.mark.parametrize(

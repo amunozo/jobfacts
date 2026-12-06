@@ -11,6 +11,7 @@ from typing import Any
 from jobfacts.extract.llm import parse_json
 from jobfacts.extract.posting import PostingText, label, parse_label
 from jobfacts.extract.spec import LOCATION_ID, TITLE_ID
+from jobfacts.scout import usage
 
 PROMPT_VERSION = "1"
 FITS = ("strong", "possible", "no")
@@ -153,23 +154,39 @@ class Triager:
             except Exception as error:  # the message can hold request details: name the class only
                 verdict.error = type(error).__name__
                 return verdict
-            if response.usage:
-                verdict.input_tokens += response.usage.prompt_tokens
-                verdict.output_tokens += response.usage.completion_tokens
-            raw = response.choices[0].message.content or ""
+            used_in, used_out = usage.tokens(response, messages)
+            verdict.input_tokens += used_in
+            verdict.output_tokens += used_out
+            raw = None
             try:
+                raw = reply_text(response)
                 verdict.fit, verdict.summary, verdict.quotes = validate(parse_json(raw), shown)
                 verdict.error = None
                 return verdict
             except ValueError as error:  # includes json.JSONDecodeError
                 verdict.error = f"invalid output: {error}"
-                messages = [
-                    *messages,
-                    {"role": "assistant", "content": raw},
-                    {
-                        "role": "user",
-                        "content": f"That reply was invalid: {error}. Reply again with only "
-                        "the corrected JSON object.",
-                    },
-                ]
+                if raw is not None:  # a reply without text is asked again as it was
+                    messages = [
+                        *messages,
+                        {"role": "assistant", "content": raw},
+                        {
+                            "role": "user",
+                            "content": f"That reply was invalid: {error}. Reply again with "
+                            "only the corrected JSON object.",
+                        },
+                    ]
         return verdict
+
+
+def reply_text(response) -> str:
+    """The text of the first choice. A reply without one (a provider can answer HTTP 200 with
+    an error body and no choices) raises ValueError, so it counts as an invalid reply."""
+    message = usage.first_message(response)
+    if message is None:
+        raise ValueError("the reply holds no message")
+    content = getattr(message, "content", None)
+    if content is None:
+        return ""
+    if not isinstance(content, str):
+        raise ValueError("the reply's content is not text")
+    return content

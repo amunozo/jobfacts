@@ -378,7 +378,8 @@ def test_triager_handles_missing_usage_and_content():
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     v = Triager(client, "m").triage(profile_for(), candidate())
-    assert v.error.startswith("invalid output") and (v.input_tokens, v.output_tokens) == (0, 0)
+    assert v.error.startswith("invalid output") and v.output_tokens == 0  # no text: 0 estimated
+    assert v.input_tokens > 0  # no usage: estimated from the messages sent
 
 
 # ---------- database ----------
@@ -708,6 +709,21 @@ def test_cli_run_with_a_fake_client_then_show(conn, seed, monkeypatch, capsys, t
 
 
 @pytest.mark.db
+def test_cli_show_lists_every_item_to_decide_beyond_the_cap(conn, seed, monkeypatch, capsys):
+    use_database(monkeypatch, conn)
+    monkeypatch.setattr(cli, "SCOUT_ITEMS_SHOWN", 1)
+    make_items(conn, seed, 5)  # "job 3" and "job 4" are the newest: make them not a fit
+    conn.execute("UPDATE scout_items SET fit = 'no' WHERE summary IN ('s3', 's4')")
+    conn.commit()
+    assert cli.main(["scout", "show"]) == 0
+    shown = capsys.readouterr().out
+    assert all(f"job {n}" in shown for n in (0, 1, 2)) and "job 3" not in shown
+    assert cli.main(["scout", "show", "--all"]) == 0
+    shown = capsys.readouterr().out
+    assert all(f"job {n}" in shown for n in (0, 1, 2, 4)) and "job 3" not in shown  # capped
+
+
+@pytest.mark.db
 def test_cli_run_exits_1_when_every_posting_fails(conn, seed, monkeypatch, capsys, tmp_path):
     use_database(monkeypatch, conn)
     seed.add(title="Data Engineer", cantons=("ZH",))
@@ -734,3 +750,122 @@ def test_dated_helper_still_orders_by_posting_date(conn, seed):
     dated(conn, b, "2026-12-03")
     hits, _ = search.search(conn, search.Filters(sort="newest", limit=5))
     assert [h.title for h in hits] == ["b", "a"]
+
+
+# ---------- review fixes: usage estimates, malformed replies, NUL characters ----------
+
+
+class RawChat:
+    """Returns the queued whole responses (anything, malformed included) and records calls."""
+
+    def __init__(self, responses):
+        self.responses, self.calls = list(responses), []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        self.calls.append({**kwargs, "messages": list(kwargs["messages"])})
+        return self.responses.pop(0)
+
+
+def answer(content, usage=None, choices=None):
+    message = SimpleNamespace(content=content)
+    if choices is None:
+        choices = [SimpleNamespace(message=message)]
+    return SimpleNamespace(choices=choices, usage=usage)
+
+
+def test_usage_estimate_rounds_up_at_three_characters_per_token():
+    from jobfacts.scout import usage
+
+    assert [usage.estimate(n) for n in (0, 1, 3, 4, 6, 7)] == [0, 1, 1, 2, 2, 3]
+
+
+def test_usage_tokens_uses_reported_counts_and_estimates_each_missing_one():
+    from jobfacts.scout import usage
+
+    sent = [{"role": "user", "content": "é" * 10}]
+    sent_tokens = usage.estimate(len(json.dumps(sent, ensure_ascii=False)))
+    message = SimpleNamespace(
+        content="abcd",
+        tool_calls=[SimpleNamespace(function=SimpleNamespace(name="ab", arguments="{}"))],
+    )
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+    assert usage.tokens(reply, sent) == (sent_tokens, 3)  # 4 + 2 + 2 characters
+    reply.usage = SimpleNamespace(prompt_tokens=11, completion_tokens=None)
+    assert usage.tokens(reply, sent) == (11, 3)
+    # a count of 0 for text that is not empty is no count: some servers report zeros
+    reply.usage = SimpleNamespace(prompt_tokens=0, completion_tokens=0)
+    assert usage.tokens(reply, sent) == (sent_tokens, 3)
+    message.content, message.tool_calls = "", None
+    assert usage.tokens(reply, sent) == (sent_tokens, 0)  # an empty reply really is 0
+    message.content = "abcd"
+    message.tool_calls = [SimpleNamespace(function=SimpleNamespace(name="ab", arguments="{}"))]
+    reply.usage = SimpleNamespace(prompt_tokens=True, completion_tokens=-1)  # not counts
+    assert usage.tokens(reply, sent) == (sent_tokens, 3)
+    assert usage.tokens(SimpleNamespace(choices=[], usage=None), sent) == (sent_tokens, 0)
+    assert usage.tokens(SimpleNamespace(), sent) == (sent_tokens, 0)
+
+
+def test_triager_estimates_tokens_when_the_provider_reports_none():
+    from jobfacts.scout import usage
+
+    chat = RawChat([answer(reply())])
+    v = Triager(chat, "m").triage(profile_for(), candidate())
+    assert v.error is None
+    sent = chat.calls[0]["messages"]
+    assert v.input_tokens == usage.estimate(len(json.dumps(sent, ensure_ascii=False)))
+    assert v.output_tokens == usage.estimate(len(reply())) and v.input_tokens > 100
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        answer(None, choices=[]),
+        answer(None, choices=None),
+        SimpleNamespace(usage=None),
+        answer(None, choices=[SimpleNamespace(message=None)]),
+        answer(["not", "text"]),
+    ],
+)
+def test_triager_a_reply_without_usable_text_is_an_invalid_reply(bad):
+    chat = RawChat([bad, bad])
+    v = Triager(chat, "m").triage(profile_for(), candidate())
+    assert v.error.startswith("invalid output: ") and v.attempts == 2 and not v.fit
+    assert v.input_tokens > 0  # counted (estimated) even though the reply was unusable
+
+
+def test_triager_retries_a_reply_without_text_and_accepts_the_second():
+    chat = RawChat([answer(None, choices=[]), answer(reply())])
+    v = Triager(chat, "m").triage(profile_for(), candidate())
+    assert v.fit == "strong" and v.error is None and v.attempts == 2
+    assert chat.calls[1]["messages"] == chat.calls[0]["messages"]  # asked again as it was
+
+
+@pytest.mark.db
+def test_run_scout_continues_after_a_reply_without_choices(conn, seed):
+    for i in range(3):
+        seed.add(title=f"job {i}", cantons=("ZH",), days_old=i)
+    empty = answer(None, choices=[])
+    chat = RawChat([empty, empty, answer(reply()), answer(reply())])
+    s = run_scout(conn, real_profile(), Triager(chat, "m"), "prov")
+    assert (s.candidates, s.triaged, s.errors) == (3, 2, 1) and s.note is None
+    assert store.last_run(conn)["status"] == "ok"
+
+
+@pytest.mark.db
+def test_run_scout_stops_at_the_budget_when_the_provider_reports_no_usage(conn, seed):
+    for i in range(4):
+        seed.add(title=f"job {i}", cantons=("ZH",), days_old=i)
+    chat = RawChat([answer(reply()) for _ in range(4)])
+    s = run_scout(conn, real_profile(max_tokens=1000), Triager(chat, "m"), "prov")
+    assert s.note == "stopped: token budget reached" and s.triaged < 4
+    assert s.input_tokens + s.output_tokens >= 1000
+
+
+@pytest.mark.db
+def test_a_summary_with_a_nul_character_is_stored_without_it(conn, seed):
+    seed.add(title="job 0", cantons=("ZH",))
+    chat = FakeChat([reply(summary="A good\x00 match.")])
+    s = run_scout(conn, real_profile(), Triager(chat, "m"), "prov")
+    assert s.triaged == 1 and store.last_run(conn)["status"] == "ok"
+    assert conn.execute("SELECT summary FROM scout_items").fetchone() == ("A good match.",)

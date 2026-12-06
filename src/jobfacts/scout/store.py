@@ -6,9 +6,33 @@ from psycopg.types.json import Jsonb
 from jobfacts import search
 
 
+def _clean(value):
+    """Make strings at any depth storable: drop NUL characters, which PostgreSQL text and jsonb
+    cannot hold, and replace half characters (lone surrogates, which JSON can carry and UTF-8
+    cannot) with "?". Model replies and board contents can hold either; they must not abort a
+    write."""
+    if isinstance(value, str):
+        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, Jsonb):
+        return Jsonb(_clean(value.obj))
+    if isinstance(value, list | tuple):
+        return [_clean(v) for v in value]
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    return value
+
+
+def _write(conn, sql: str, params: tuple):
+    """Every INSERT and UPDATE of this module goes through here, so no write can forget the
+    cleaning."""
+    return conn.execute(sql, tuple(_clean(p) for p in params))
+
+
 def start_run(conn, provider: str, model: str) -> int:
-    run_id = conn.execute(
-        "INSERT INTO scout_runs (provider, model) VALUES (%s, %s) RETURNING id", (provider, model)
+    run_id = _write(
+        conn,
+        "INSERT INTO scout_runs (provider, model) VALUES (%s, %s) RETURNING id",
+        (provider, model),
     ).fetchone()[0]
     conn.commit()
     return run_id
@@ -26,7 +50,8 @@ def finish_run(
     output_tokens: int,
     note: str | None,
 ) -> None:
-    conn.execute(
+    _write(
+        conn,
         "UPDATE scout_runs SET finished_at = now(), status = %s, candidates = %s, triaged = %s, "
         "errors = %s, input_tokens = %s, output_tokens = %s, note = %s WHERE id = %s",
         (status, candidates, triaged, errors, input_tokens, output_tokens, note, run_id),
@@ -36,7 +61,8 @@ def finish_run(
 
 def save_item(conn, run_id: int, candidate, key: str, verdict) -> None:
     """Store one verdict (the caller commits). A verdict for the same text and key is kept."""
-    conn.execute(
+    _write(
+        conn,
         "INSERT INTO scout_items (run_id, posting_id, content_hash, verdict_key, fit, summary, "
         "quotes, input_tokens, output_tokens) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON CONFLICT (posting_id, content_hash, verdict_key) DO NOTHING",
@@ -56,7 +82,8 @@ def save_item(conn, run_id: int, candidate, key: str, verdict) -> None:
 
 def set_decision(conn, item_id: int, decision: str | None) -> bool:
     """The owner's answer ('yes', 'no', or None to undo). False if there is no such item."""
-    cur = conn.execute(
+    cur = _write(
+        conn,
         "UPDATE scout_items SET decision = %s, "
         "decided_at = CASE WHEN %s::text IS NULL THEN NULL ELSE now() END WHERE id = %s",
         (decision, decision, item_id),
@@ -71,16 +98,33 @@ def last_run(conn) -> dict | None:
         return cur.fetchone()
 
 
+ITEM_COLUMNS = (
+    "SELECT i.id, i.fit, i.summary, i.quotes, i.decision, i.created_at, i.posting_id, "
+    "p.title, p.url, emp.name AS employer, p.location_raw, "
+    f"({search.POSTED})::date AS posted, "
+    "(p.closed_at IS NOT NULL) AS closed, (p.content_hash <> i.content_hash) AS stale "
+    "FROM scout_items i JOIN postings p ON p.id = i.posting_id "
+    "JOIN employers emp ON emp.id = p.employer_id "
+)
+
+
 def list_items(conn, limit: int = 200) -> list[dict]:
     """The newest items first, with what the page shows about each posting."""
-    sql = (
-        "SELECT i.id, i.fit, i.summary, i.quotes, i.decision, i.created_at, i.posting_id, "
-        "p.title, p.url, emp.name AS employer, p.location_raw, "
-        f"({search.POSTED})::date AS posted, "
-        "(p.closed_at IS NOT NULL) AS closed, (p.content_hash <> i.content_hash) AS stale "
-        "FROM scout_items i JOIN postings p ON p.id = i.posting_id "
-        "JOIN employers emp ON emp.id = p.employer_id "
-        "ORDER BY i.created_at DESC, i.id DESC LIMIT %s"
+    sql = ITEM_COLUMNS + "ORDER BY i.created_at DESC, i.id DESC LIMIT %s"
+    with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+        cur.execute(sql, (limit,))
+        return cur.fetchall()
+
+
+def list_items_to_show(conn, limit: int = 200) -> list[dict]:
+    """Every item still to decide, plus the newest `limit` of the others (answered, or not a
+    fit), newest first. Undecided items are never capped, so none falls off the page unseen.
+    "To decide" is the page's group: no answer yet and a fit other than "no"."""
+    sql = ITEM_COLUMNS + (
+        "WHERE (i.decision IS NULL AND i.fit <> 'no') OR i.id IN ("
+        "  SELECT id FROM scout_items WHERE decision IS NOT NULL OR fit = 'no' "
+        "  ORDER BY created_at DESC, id DESC LIMIT %s) "
+        "ORDER BY i.created_at DESC, i.id DESC"
     )
     with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
         cur.execute(sql, (limit,))
@@ -91,7 +135,8 @@ def list_items(conn, limit: int = 200) -> list[dict]:
 
 
 def start_exploration(conn, provider: str, model: str) -> int:
-    run_id = conn.execute(
+    run_id = _write(
+        conn,
         "INSERT INTO scout_explorations (provider, model) VALUES (%s, %s) RETURNING id",
         (provider, model),
     ).fetchone()[0]
@@ -113,7 +158,8 @@ def finish_exploration(
     note: str | None,
     report: str | None,
 ) -> None:
-    conn.execute(
+    _write(
+        conn,
         "UPDATE scout_explorations SET finished_at = now(), status = %s, steps = %s, "
         "searches = %s, probes = %s, added = %s, input_tokens = %s, output_tokens = %s, "
         "note = %s, report = %s WHERE id = %s",
@@ -161,7 +207,8 @@ def add_board(
     sample_titles: list[str],
 ) -> None:
     """Insert one board the scout found, and commit at once."""
-    conn.execute(
+    _write(
+        conn,
         "INSERT INTO scout_boards (exploration_id, name, ats, board_id, extra, reason, "
         "postings_seen, swiss_seen, sample_titles) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (
@@ -199,7 +246,8 @@ def set_board_status(conn, board_id: int, status: str) -> bool:
     """'removed' or 'added' (the owner's remove / restore). False if there is no such board."""
     if status not in ("added", "removed"):
         raise ValueError(f"unknown board status {status!r}")
-    cur = conn.execute(
+    cur = _write(
+        conn,
         "UPDATE scout_boards SET status = %s, "
         "removed_at = CASE WHEN %s = 'removed' THEN now() ELSE NULL END WHERE id = %s",
         (status, status, board_id),
