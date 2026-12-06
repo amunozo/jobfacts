@@ -17,8 +17,11 @@ PROMPT_VERSION = "1"
 FITS = ("strong", "possible", "no")
 MAX_POSTING_CHARS = 12_000
 MAX_QUOTES = 4
-MAX_SUMMARY = 400
-MAX_OUTPUT_TOKENS = 500
+MAX_SUMMARY = 600
+# The reply is about 150 tokens of JSON, but a model that thinks before it answers spends
+# its thinking tokens under the same limit. Measured on 6 December 2026 with Claude Haiku 5.5:
+# at 500, 4 of 10 real postings came back cut in the middle of the JSON; at 2,000, none.
+MAX_OUTPUT_TOKENS = 2000
 
 SYSTEM_TEMPLATE = """You screen ONE job posting for ONE candidate, to save the candidate's \
 time. You receive the candidate's profile, some facts already extracted from the posting \
@@ -104,6 +107,17 @@ def user_prompt(candidate) -> str:
     return "\n".join(out)
 
 
+def cut(text: str, limit: int) -> str:
+    """`text` when it fits; else its whole words that fit in `limit` characters, ending in "…".
+    `text` holds single spaces only (the caller has normalised it)."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit - 1]
+    if text[limit - 1] != " " and " " in head:  # the cut falls inside a word: drop that word
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,;:") + "…"
+
+
 def validate(obj: Any, shown: dict[int, str]) -> tuple[str, str, list[str]]:
     """Check the model's reply. Returns (fit, summary, quotes); raises ValueError."""
     if not isinstance(obj, dict):
@@ -115,7 +129,7 @@ def validate(obj: Any, shown: dict[int, str]) -> tuple[str, str, list[str]]:
     summary = " ".join(summary.split()) if isinstance(summary, str) else ""
     if not summary:
         raise ValueError("summary must be a non-empty string")
-    summary = summary[:MAX_SUMMARY]
+    summary = cut(summary, MAX_SUMMARY)
     raw = obj.get("sentences")
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_QUOTES:
         raise ValueError(f"sentences must be a list of 1 to {MAX_QUOTES} ids")

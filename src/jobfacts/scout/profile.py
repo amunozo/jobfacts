@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from jobfacts import search
 
 ENV_VAR = "JOBFACTS_SCOUT_PROFILE"
@@ -168,6 +170,12 @@ def load(path) -> Profile:
     return parse(text)
 
 
-def path_from_env(env: Mapping[str, str] = os.environ) -> Path | None:
+def path_from_env(env: Mapping[str, str] | None = None) -> Path | None:
+    """The profile file named by JOBFACTS_SCOUT_PROFILE. Without `env`, the real environment
+    is used, after reading a local `.env` file like the API keys are (a variable that is
+    already set wins over the file)."""
+    if env is None:
+        load_dotenv()
+        env = os.environ
     value = (env.get(ENV_VAR) or "").strip()
     return Path(value) if value else None

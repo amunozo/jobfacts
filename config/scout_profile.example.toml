@@ -12,6 +12,9 @@ Does not want: pure consulting, roles that are mostly management, on-call duty a
 task, or jobs that need fluent French.
 """
 
+# `cantons` and `remote` together mean "an office in one of these cantons, or remote from
+# Switzerland". `remote = true` alone means remote postings only. For all of Switzerland, list
+# all 26 cantons.
 [filters]
 cantons = ["BS", "BL"]
 remote = true

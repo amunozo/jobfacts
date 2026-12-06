@@ -5,11 +5,31 @@ attention, with the posting sentences that support each verdict. The person then
 or no on a page.
 
 **Status (6 December 2026): the code and its tests exist, and the findings of a code review
-are fixed. Both the triage and the explorer have
-run end to end only against a stand-in model server with invented postings and an invented
-board, never against real postings, a real model, the Brave API or a real job board. No
-accuracy, cost or usefulness has been measured.** It finds,
+are fixed. One first real run was made on a developer machine (below): 31 real postings
+judged by a real model, two explorations with real web searches and real boards. It showed
+that everything runs end to end and what it costs in tokens, and it found two limits that
+were too low. Whether the verdicts are right has not been measured: no posting has been
+labelled, and the scout does not run on the deployed server.** It finds,
 judges and (step 4) adds employer boards; it does not write applications or submit anything.
+
+### The first real run (6 December 2026)
+
+Model: Claude Haiku 5.5 through OpenRouter. Postings: a copy of a development database.
+
+| What | Result |
+|---|---|
+| Triage with a reply limit of 500 tokens (the first setting) | 2 of 12 postings failed; in a repeat on 10 other postings, 4 failed |
+| Why | the model thinks before it answers, and the thinking counts under the same limit, so the JSON was cut |
+| The same 10 postings with a limit of 2,000 | 0 failed, and fewer tokens in total (35,262 against 52,802: no second attempts) |
+| The same 10 postings with thinking switched off, limit 500 | 1 failed, 4 second attempts |
+| Triage run with the limit at 2,000 | 21 postings, 21 verdicts, 0 errors, 64,634 tokens, 52 seconds |
+| All 31 stored verdicts | 0 strong, 8 possible, 23 no |
+| Exploration with a reply limit of 1,000 tokens | 9 steps, 6 searches, 13 probes, 1 board added, then "reply cut off"; 88,589 tokens |
+| Exploration with a limit of 4,000 | ended with its report: 5 steps, 2 searches, 15 probes, 0 boards added; 38,441 tokens |
+| The board that was added | read by the collector afterwards (3 postings in Switzerland) |
+
+Both limits were raised after this run (2,000 and 4,000). In the second exploration 13 of the
+15 probes were board ids the model guessed without a search result, and none of them exists.
 
 It is built in three steps that can be kept or dropped separately:
 
@@ -48,6 +68,14 @@ limits of a `[run]`. `config/scout_profile.example.toml` is an invented example.
 sent to the model provider with each posting; it is never stored in the database and never
 printed.
 
+Two things about the location filters are easy to get wrong. `remote = true` without `cantons`
+means remote postings only. No location filter at all also lets in remote postings that are
+meant for other countries. "Anywhere in Switzerland, or remote from Switzerland" is the list
+of all 26 cantons together with `remote = true`.
+
+On a developer machine the variable can also stand in the local `.env` file, next to the API
+keys: the scout commands read that file first (a variable that is already set wins).
+
 ### One run, in order
 
 1. **Gather** (code, no model). Run the normal search with the profile's filters, newest first,
@@ -84,7 +112,10 @@ only the filters does not judge anything again.
 ### Limits that keep the cost known
 
 - at most `max_postings` postings per run (default 20);
-- at most 12,000 characters of each posting are sent, and at most 500 tokens are asked back;
+- at most 12,000 characters of each posting are sent, and at most 2,000 tokens are asked
+  back. The verdict itself is about 150 tokens; the rest is room for a model that thinks
+  before it answers, because its thinking is counted under the same limit (and billed as
+  output). A summary longer than 600 characters is cut at a word and ends in "…";
 - the run stops when input plus output tokens reach `max_tokens` (default 300,000). When a
   provider does not report its token counts, or reports 0 for text that is not empty, they
   are estimated from the length of the text (1 token per 3 characters, rounded up, which is
@@ -208,7 +239,8 @@ tool's name and arguments; the program runs it and sends the result back as the 
 4. Steps 2 and 3 repeat until the model replies with a plain-text report instead of a tool
    call, or a limit is reached: model calls (`max_steps`, default 25), tokens (`max_tokens`,
    default 200,000), minutes (`max_minutes`, default 20), searches (15), probes (40) and
-   boards added per run (5). The limits are in the profile's `[explore]` table.
+   boards added per run (5). The limits are in the profile's `[explore]` table. One reply may
+   be at most 4,000 tokens long, thinking included (fixed in code).
 
 The token budget is checked before each model call and the time limit before each model call
 and each tool call, so a run can pass either by one call. In minutes that can be several: a
@@ -317,4 +349,5 @@ sites that jobfacts cannot read are only named in the explorer's report, for the
 - A check of postings the relevance filter dropped (possible misses for this profile).
 - Application drafts, and anything that submits.
 - A gap log (what the scout could not find, as input for improving jobfacts).
-- A measured result of any kind.
+- A measured accuracy: no verdict has been compared with a label yet. The yes / no answers on
+  `/scout` are meant to become that measurement.

@@ -17,7 +17,10 @@ from jobfacts.scout import probe, store, usage, websearch
 
 MAX_SCOUT_BOARDS = 50  # boards added by the scout and not removed, in total
 TOOL_OUTPUT_CHARS = 4000
-MAX_OUTPUT_TOKENS = 1000
+# Thinking tokens count under this limit too (see `triage.MAX_OUTPUT_TOKENS`). Measured on
+# 6 December 2026 with Claude Haiku 5.5: at 1,000 a real run ended "reply cut off" at its
+# ninth step; at 4,000 the next run finished with its report.
+MAX_OUTPUT_TOKENS = 4000
 REPORT_CHARS = 2000
 REASON_CHARS = 300
 NAME_CHARS = 100

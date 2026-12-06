@@ -127,6 +127,19 @@ def test_path_from_env():
     assert str(scout_profile.path_from_env({scout_profile.ENV_VAR: "/x/p.toml"})) == "/x/p.toml"
 
 
+def test_path_from_env_reads_the_env_file_first(monkeypatch):
+    """Without an argument the `.env` file is read before the variable, as for the API keys."""
+
+    def fake_load_dotenv():
+        monkeypatch.setenv(scout_profile.ENV_VAR, "/from/file.toml")
+
+    monkeypatch.setattr(scout_profile, "load_dotenv", fake_load_dotenv)
+    assert str(scout_profile.path_from_env()) == "/from/file.toml"
+    # an explicit mapping is used as it is: the file is not read
+    monkeypatch.setattr(scout_profile, "load_dotenv", lambda: pytest.fail("read the file"))
+    assert scout_profile.path_from_env({}) is None
+
+
 # ---------- providers ----------
 
 SECRET = "sk-invented-secret-value"
@@ -223,9 +236,28 @@ def test_validate_copies_quotes_from_the_shown_lines():
     assert quotes == ["Hybrid work.", "Data Engineer", "We build pipelines."]
 
 
-def test_validate_cuts_a_long_summary():
+def test_validate_cuts_a_long_summary_at_a_word():
     _, summary, _ = validate({"fit": "no", "summary": "word " * 200, "sentences": ["L"]}, SHOWN)
-    assert len(summary) == triage.MAX_SUMMARY
+    assert len(summary) <= triage.MAX_SUMMARY
+    assert summary.endswith("word…") and set(summary[:-1].split(" ")) == {"word"}
+
+
+def test_cut_keeps_whole_words_and_marks_the_cut():
+    assert triage.cut("short text", 10) == "short text"  # fits exactly: unchanged
+    assert triage.cut("one two three", 10) == "one two…"  # "three" would be cut: dropped
+    assert triage.cut("one two, three", 9) == "one two…"  # no comma before the mark
+    assert triage.cut("ab cdefgh ij", 10) == "ab cdefgh…"  # the cut falls on a space
+    assert triage.cut("abcdefghijklmnop", 10) == "abcdefghi…"  # one long word: cut inside
+    assert all(len(triage.cut("word " * 50, n)) <= n for n in range(2, 40))
+
+
+def test_the_reply_limits_leave_room_for_thinking():
+    """A thinking model spends its thinking under the reply limit. Measured with a real
+    model: 500 (triage) and 1,000 (explorer) cut real replies. Do not go back below."""
+    from jobfacts.scout import explore
+
+    assert triage.MAX_OUTPUT_TOKENS >= 2000
+    assert explore.MAX_OUTPUT_TOKENS >= 4000
 
 
 @pytest.mark.parametrize(

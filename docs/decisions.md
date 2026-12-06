@@ -892,3 +892,16 @@ Newest at the bottom.
   probe, and a board that works again is worth having back.
 - **Rejected:** blocking every board that was ever in the file (it would also block boards
   that come back to life).
+
+## 2026-12-06: The scout's reply limits leave room for the model's thinking
+- **What:** one triage reply may be 2,000 tokens long (was 500) and one explorer reply 4,000
+  (was 1,000), although a verdict is only about 150 tokens.
+- **Why:** the default model thinks before it answers, and the provider counts the thinking
+  under the same limit. In the first real run, 4 of 10 postings came back with the JSON cut
+  off at 500 (all four got "possible" at the higher limit, so the failures hit the postings
+  worth a look), and an exploration stopped at its ninth step.
+  At 2,000 none of the same 10 failed, and the run used fewer tokens because nothing was asked
+  twice. The run's token budget stays the limit on cost.
+- **Rejected:** switching thinking off (measured on the same 10 postings: 1 failed and 4
+  needed a second attempt; the switch also differs per provider); keeping 500 and counting on
+  the repair attempt (the second reply is cut in the same way).

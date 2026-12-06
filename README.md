@@ -195,8 +195,10 @@ longer texts.
   private profile with a chat model and shows the verdicts, with quotes, on `/scout` for a yes
   or no. Its explorer is an agent loop (web search, probe a board, add a board) that looks for
   employers missing from the collector and adds their boards after code has read them. The
-  code and its tests exist; it has run only against a stand-in model server with invented
-  postings and an invented board, so nothing about it is measured yet.
+  code and its tests exist. One first real run was made on 6 December 2026 on a developer
+  machine (31 postings judged, two explorations; token counts and what it found are in
+  `docs/scout.md`). No verdict has been checked against a label, and the scout does not run
+  on the deployed server.
 - Outside monitoring alerts (healthchecks.io dead-man switch and an uptime
   monitor for `/health` — the code is deployed, the external checks are not
   configured yet).
@@ -227,7 +229,7 @@ API key; relevance and extraction need `TYPESAFE_API_KEY`.
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
-About 1,500 tests (1,478 as of 6 December 2026); the database tests use the compose database and are skipped
+About 1,500 tests (1,481 as of 6 December 2026); the database tests use the compose database and are skipped
 locally when it is not running. GitHub Actions runs the same checks, with a
 PostgreSQL service, on every push and pull request; there the database tests
 fail instead of being skipped. A last step runs the accuracy gate
