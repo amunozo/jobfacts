@@ -29,7 +29,7 @@ def openrouter(handler=None, **kwargs):
         return (handler or default)(request)
 
     http = httpx.Client(transport=httpx.MockTransport(wrapper))
-    client = OpenRouterJev("secret-key", http=http)
+    client = OpenRouterJev("secret-key", http=http, sleep=lambda _: None)
     client.seen = seen
     return client
 
@@ -197,6 +197,42 @@ def test_make_client_with_the_key_has_the_fallback(monkeypatch):
     assert isinstance(client, FallbackClient)
     assert isinstance(client.primary, jev.TypeSafeClient)
     assert isinstance(client.backup, OpenRouterJev)
+
+
+def test_make_client_with_only_openrouter_uses_openrouter_directly(monkeypatch):
+    monkeypatch.setattr(jev, "load_dotenv", lambda: None)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    client = jev.make_client()
+    assert isinstance(client, OpenRouterJev)
+    assert jev_backup.backup_calls(client) == 0  # primary OpenRouter is not counted as backup
+    monkeypatch.setenv("TYPESAFE_API_KEY", "   ")
+    assert isinstance(jev.make_client(), OpenRouterJev)
+
+
+def test_openrouter_jev_retries_transient_errors_only():
+    waits = []
+    outcomes = [httpx.Response(503, text="busy"), httpx.Response(429, text="slow")]
+
+    def flaky(request):
+        if outcomes:
+            return outcomes.pop(0)
+        return httpx.Response(200, json=openrouter_payload(json.loads(request.content), noul=0.4))
+
+    http = httpx.Client(transport=httpx.MockTransport(flaky))
+    client = OpenRouterJev("secret-key", http=http, sleep=waits.append)
+    r = client.system_one(state="s", questions={"n": jev.Noul(instructions="i")})
+    assert r.answers["n"].noul == 0.4 and waits == [1.0, 2.0]
+
+    # non-retryable 402 fails immediately without sleeping
+    waits.clear()
+    http402 = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(402, text="no credits"))
+    )
+    client402 = OpenRouterJev("secret-key", http=http402, sleep=waits.append)
+    with pytest.raises(BackupError, match="HTTP 402"):
+        client402.system_one(state="s", questions={"n": jev.Noul(instructions="i")})
+    assert waits == []
 
 
 @pytest.mark.db

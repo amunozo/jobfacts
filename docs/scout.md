@@ -132,7 +132,7 @@ variable, not code.
 
 | Variable | Meaning |
 |---|---|
-| `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` | the first one that is set is used, in this order |
+| `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY` | the first one that is set is used, in this order (OpenRouter defaults to `openai/gpt-6-luna`) |
 | `JOBFACTS_SCOUT_PROVIDER` | force one: `anthropic`, `deepseek`, `openrouter` or `custom` |
 | `JOBFACTS_SCOUT_MODEL` | use another model than the provider's default |
 | `JOBFACTS_SCOUT_BASE_URL`, `JOBFACTS_SCOUT_API_KEY` | with `custom`: any other OpenAI-compatible endpoint |

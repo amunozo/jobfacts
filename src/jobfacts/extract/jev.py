@@ -7,6 +7,7 @@ evidence. Probabilities and confidences are kept in `details`.
 """
 
 import hashlib
+import os
 import time
 from typing import Any
 
@@ -58,11 +59,15 @@ OFFICE_EVIDENCE_SUFFIX = " Choices are line ids."
 
 
 def make_client() -> Any:
-    """The TypeSafe client; with `OPENROUTER_API_KEY` set, wrapped so that a failed call is
-    retried through OpenRouter (same model, see jev_backup)."""
+    """The Jev client: TypeSafe first when `TYPESAFE_API_KEY` is set (with OpenRouter as
+    automatic backup when `OPENROUTER_API_KEY` is also set), or OpenRouter alone when only
+    `OPENROUTER_API_KEY` is set."""
     load_dotenv()  # reads TYPESAFE_API_KEY and OPENROUTER_API_KEY from .env (never printed)
-    primary = TypeSafeClient(model=MODEL, timeout=120.0)
+    typesafe_key = os.environ.get("TYPESAFE_API_KEY", "").strip()
     backup = OpenRouterJev.from_env()
+    if not typesafe_key and backup is not None:
+        return backup
+    primary = TypeSafeClient(model=MODEL, timeout=120.0)
     return FallbackClient(primary, backup) if backup else primary
 
 

@@ -151,16 +151,19 @@ if [ -z "$(env_get JOBFACTS_DOMAIN)" ]; then
 	[ -n "$domain" ] || die "a domain is needed"
 	env_set JOBFACTS_DOMAIN "$domain"
 fi
-for key in MISTRAL_API_KEY TYPESAFE_API_KEY OPENROUTER_API_KEY; do
+for key in OPENROUTER_API_KEY TYPESAFE_API_KEY MISTRAL_API_KEY; do
 	if [ -z "$(env_get "$key")" ]; then
-		ask value "Paste $key (empty = skip; the daily run needs MISTRAL and TYPESAFE)" secret
+		ask value "Paste $key (empty = skip; OPENROUTER_API_KEY alone runs everything)" secret
 		[ -z "$value" ] || env_set "$key" "$value"
 		unset value
 	fi
 done
-for key in MISTRAL_API_KEY TYPESAFE_API_KEY; do
-	[ -n "$(env_get "$key")" ] || echo "warning: $key is empty in .env: fill it in before the first daily run"
-done
+if [ -z "$(env_get OPENROUTER_API_KEY)" ] && [ -z "$(env_get TYPESAFE_API_KEY)" ]; then
+	echo "warning: set OPENROUTER_API_KEY (or TYPESAFE_API_KEY) in .env before the first daily run"
+fi
+if [ -z "$(env_get OPENROUTER_API_KEY)" ] && [ -z "$(env_get MISTRAL_API_KEY)" ]; then
+	echo "warning: set OPENROUTER_API_KEY (or MISTRAL_API_KEY) in .env for embeddings and meaning search"
+fi
 
 # --- 7. systemd timers -------------------------------------------------------------------
 say "Timers"

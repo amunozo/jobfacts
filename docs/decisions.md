@@ -916,3 +916,42 @@ Newest at the bottom.
 - **Rejected:** only telling the model not to guess (a prompt is not a check); a fixed list
   of queries run by code with no model (cheaper and repeatable, but the model's part, choosing
   which boards fit the profile from titles, is the part worth keeping).
+
+## 2026-12-08: OpenRouter as the default provider (TypeSafe kept first while credits last)
+- **What:** one key (`OPENROUTER_API_KEY`) now runs every model step by default:
+  - **Embeddings:** OpenRouter (`mistralai/mistral-embed-2312`) is primary; `MISTRAL_API_KEY`
+    stays supported as an automatic backup (or sole route if no OpenRouter key is set). The stored
+    model id (`mistral-embed`) and similarity floor (`0.70`) are unchanged.
+  - **Jev:** `TYPESAFE_API_KEY` stays primary while credits last (with OpenRouter as automatic
+    backup), and when `TYPESAFE_API_KEY` is unset `make_client()` runs directly on OpenRouter
+    (with 2 retries on 408/429/5xx/network errors, matching `TypeSafeClient`).
+  - **Scout:** `OPENROUTER_API_KEY` moves first in provider auto-detection, with default model
+    `openai/gpt-6-luna` and no extra `temperature` parameter (reasoning models on OpenRouter
+    such as `openai/gpt-6-luna` and `anthropic/claude-haiku-5.5` do not accept `temperature`).
+- **Why:** maintaining separate billing and keys across Mistral, Anthropic and TypeSafe adds
+  friction; Mistral returned HTTP 402 from 1 December, causing 3 wasted retries per process
+  restart before the circuit breaker tripped. Keeping `TYPESAFE_API_KEY` first lets remaining
+  TypeSafe credits drain naturally before OpenRouter takes over seamlessly.
+- **Rejected:** dropping direct-provider fallback altogether (keeping TypeSafe/Mistral keys as
+  optional routes costs a few lines and hedges OpenRouter's alpha decisions endpoint); keeping
+  `mistralai/mistral-small-2603` as OpenRouter's scout default (more expensive than both
+  `openai/gpt-6-luna` and `anthropic/claude-haiku-5.5` at $0.15/$0.60 vs $0.10/$0.50 per million
+  tokens).
+
+## 2026-12-08: Keep Jev 1.14 over GPT-6 Luna Decisions (measured on 100 test postings)
+- **What:** `typesafe/jev-1.14` stays the relevance and extraction model after a head-to-head
+  test against `openai/gpt-6-luna-decisions` through OpenRouter `/api/alpha/decisions` on the
+  100-posting test set (identical questions and `EXTRACTION_CODE_VERSION = 4` rules; private
+  report `data/private/reports/decisions_eval_2026-12-08.md`).
+- **Why:**
+  - **Cost:** Jev cost $0.0460 ($0.00046/posting, 1.10M input tokens at $0.042/M) vs Luna
+    $0.1324 ($0.00132/posting, 1.32M input tokens at $0.10/M) — **2.9x cheaper**.
+  - **Speed:** Jev p50 257 ms / p95 465 ms vs Luna p50 555 ms / p95 1,066 ms — **~2.2x faster**.
+  - **Reliability:** Luna returned `{"type": "refusal"}` on 4 of 100 normal postings during
+    relevance scoring (0 refusals for Jev).
+  - **Accuracy:** overall 10-field micro accuracy 99% for Jev vs 97% for Luna (on the test set
+    Jev's wording was tuned on). Nine fields were within 0-2 points; `remote_from_switzerland`
+    was 98% for Jev vs 88% for Luna (in 9 of 10 misses Luna picked `not_stated`). Relevance
+    calibration (Brier 0.0371 vs 0.0389) slightly favoured Luna on the 96 non-refused postings,
+    but the 4 refusals rule it out as a drop-in replacement.
+- **Rejected:** switching extraction or relevance to `openai/gpt-6-luna-decisions`.

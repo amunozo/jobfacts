@@ -732,9 +732,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(line)
             return 0
         if args.command == "extract":
-            from jobfacts.extract.jev_backup import backup_line_for_results
+            from jobfacts.extract.jev_backup import backup_calls, backup_line
             from jobfacts.extract.run import make_extractor, run_extraction
 
+            extractor = make_extractor(args.extractor)
             if args.set == "holdout":
                 from jobfacts import holdout
                 from jobfacts.testset import PRIVATE_DIR
@@ -742,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     run_id, results = holdout.run_holdout(
                         conn,
-                        make_extractor(args.extractor),
+                        extractor,
                         args.data_dir or PRIVATE_DIR,
                         key=args.run_key or args.extractor,
                         force=args.force,
@@ -762,12 +763,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"holdout run {run_id}: {len(results)} postings, {failed} errors, ${cost:.4f}"
                 )
-                if line := backup_line_for_results(results):
+                if line := backup_line(backup_calls(getattr(extractor, "client", None))):
                     print(line)
                 return 0
             run_id, results = run_extraction(
                 conn,
-                make_extractor(args.extractor),
+                extractor,
                 args.posting_ids,
                 args.limit,
                 for_search=args.for_search,
@@ -775,7 +776,7 @@ def main(argv: list[str] | None = None) -> int:
             failed = sum(1 for x in results if x.error)
             cost = sum(x.cost_usd for x in results)
             print(f"run {run_id}: {len(results)} postings, {failed} errors, ${cost:.4f}")
-            if line := backup_line_for_results(results):
+            if line := backup_line(backup_calls(getattr(extractor, "client", None))):
                 print(line)
             return 0
         summary = collect(conn, only=args.only)

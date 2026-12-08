@@ -677,10 +677,11 @@ def _same_limits(emb):
     assert (emb.max_items, emb.max_chars) == (16, 20000)
 
 
-def test_mistral_embedder_with_both_keys_has_the_backup(fake_openai, monkeypatch, capsys):
+def test_mistral_embedder_with_both_keys_uses_openrouter_first_and_mistral_as_backup(
+    fake_openai, monkeypatch, capsys
+):
     monkeypatch.setenv("MISTRAL_API_KEY", "mk-invented-key-1")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-invented-key-2")
-    fake_openai.failing = {MISTRAL_URL}
     emb = embed.mistral_embedder()
     _same_limits(emb)
     clients = _by_url(fake_openai)
@@ -689,16 +690,27 @@ def test_mistral_embedder_with_both_keys_has_the_backup(fake_openai, monkeypatch
     assert clients[OPENROUTER_URL].api_key == "or-invented-key-2"
 
     assert emb.embed_query("q") == [1.0, 1.0]
-    assert clients[MISTRAL_URL].route.calls == [("mistral-embed", ["q"])]
     assert clients[OPENROUTER_URL].route.calls == [("mistralai/mistral-embed-2312", ["q"])]
+    assert clients[MISTRAL_URL].route.calls == []
+    assert emb.backup_calls == 0 and embed.backup_line(emb) is None
+
+    # when OpenRouter fails, Mistral serves as automatic backup
+    fake_openai.built.clear()
+    fake_openai.failing = {OPENROUTER_URL}
+    emb = embed.mistral_embedder()
+    clients = _by_url(fake_openai)
+    assert emb.embed_query("q") == [1.0, 1.0]
+    assert clients[OPENROUTER_URL].route.calls == [("mistralai/mistral-embed-2312", ["q"])]
+    assert clients[MISTRAL_URL].route.calls == [("mistral-embed", ["q"])]
     assert emb.backup_calls == 1
+    assert embed.backup_line(emb) == "Mistral backup served 1 of 1 embedding calls"
     err = capsys.readouterr().err
     assert "402" in err
     for secret in ("mk-invented-key-1", "or-invented-key-2", "REPLY-MARKER-55"):
         assert secret not in err
 
 
-def test_mistral_embedder_with_only_the_openrouter_key_is_backup_only(fake_openai, monkeypatch):
+def test_mistral_embedder_with_only_the_openrouter_key_has_no_backup(fake_openai, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-invented-key-2")
     emb = embed.mistral_embedder()  # no error at construction
     _same_limits(emb)
@@ -706,7 +718,10 @@ def test_mistral_embedder_with_only_the_openrouter_key_is_backup_only(fake_opena
     assert set(clients) == {OPENROUTER_URL}
     assert emb.embed_query("q") == [1.0, 1.0]
     assert clients[OPENROUTER_URL].route.calls == [("mistralai/mistral-embed-2312", ["q"])]
-    assert emb.backup_calls == 1
+    assert emb.backup_calls == 0 and embed.backup_line(emb) is None
+    fake_openai.built[0].route.script = [PaymentError("x")]
+    with pytest.raises(PaymentError):
+        emb.embed_query("q")
 
 
 def test_mistral_embedder_with_only_the_mistral_key_has_no_backup(fake_openai, monkeypatch):
@@ -714,13 +729,15 @@ def test_mistral_embedder_with_only_the_mistral_key_has_no_backup(fake_openai, m
     emb = embed.mistral_embedder()
     _same_limits(emb)
     assert set(_by_url(fake_openai)) == {MISTRAL_URL}
+    assert emb.embed_query("q") == [1.0, 1.0]
+    assert fake_openai.built[0].route.calls == [("mistral-embed", ["q"])]
     fake_openai.built[0].route.script = [PaymentError("x")]
     with pytest.raises(PaymentError):
         emb.embed_query("q")
 
 
-def test_mistral_embedder_without_keys_fails_as_before(fake_openai):
-    with pytest.raises(KeyError, match="MISTRAL_API_KEY"):
+def test_mistral_embedder_without_keys_fails_naming_openrouter(fake_openai):
+    with pytest.raises(KeyError, match="OPENROUTER_API_KEY"):
         embed.mistral_embedder()
 
 
@@ -749,9 +766,9 @@ def test_a_blank_key_counts_as_not_set(fake_openai, monkeypatch, blank):
     monkeypatch.setenv("MISTRAL_API_KEY", "mk-invented-key-1")
     monkeypatch.setenv("OPENROUTER_API_KEY", blank)
     embed.mistral_embedder()
-    assert set(_by_url(fake_openai)) == {MISTRAL_URL}  # no backup client is built
+    assert set(_by_url(fake_openai)) == {MISTRAL_URL}  # no OpenRouter client is built
     monkeypatch.setenv("MISTRAL_API_KEY", blank)
-    with pytest.raises(KeyError, match="MISTRAL_API_KEY"):
+    with pytest.raises(KeyError, match="OPENROUTER_API_KEY"):
         embed.mistral_embedder()
 
 

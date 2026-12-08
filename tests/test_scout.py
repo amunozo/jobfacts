@@ -8,7 +8,7 @@ import pytest
 
 from fakes import FakeChat
 from jobfacts import cli, db, search
-from jobfacts.extract.llm import DEEPSEEK_MODEL, MISTRAL_MODEL
+from jobfacts.extract.llm import DEEPSEEK_MODEL
 from jobfacts.extract.posting import PostingText
 from jobfacts.scout import gather as gathering
 from jobfacts.scout import profile as scout_profile
@@ -146,21 +146,20 @@ SECRET = "sk-invented-secret-value"
 
 
 def test_choose_auto_detects_in_order():
+    env = {k: SECRET for k in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY")}
+    assert providers.choose(env) == (providers.PROVIDERS[0], providers.OPENROUTER_MODEL)
     p, model = providers.choose({"OPENROUTER_API_KEY": SECRET, "DEEPSEEK_API_KEY": SECRET})
+    assert (p.name, model) == ("openrouter", providers.OPENROUTER_MODEL)
+    p, model = providers.choose({"ANTHROPIC_API_KEY": SECRET, "DEEPSEEK_API_KEY": SECRET})
+    assert p.name == "anthropic"
+    p, model = providers.choose({"OPENROUTER_API_KEY": "  ", "DEEPSEEK_API_KEY": SECRET})
     assert (p.name, model) == ("deepseek", DEEPSEEK_MODEL)
-    p, model = providers.choose({"OPENROUTER_API_KEY": SECRET})
-    assert (p.name, model) == ("openrouter", MISTRAL_MODEL)
-    env = {k: SECRET for k in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY")}
-    assert providers.choose(env)[0].name == "anthropic"
-    assert providers.choose({"ANTHROPIC_API_KEY": "  ", "DEEPSEEK_API_KEY": SECRET})[0].name == (
-        "deepseek"
-    )
 
 
 def test_choose_explicit_and_model_override():
     env = {"ANTHROPIC_API_KEY": SECRET, "OPENROUTER_API_KEY": SECRET}
-    env["JOBFACTS_SCOUT_PROVIDER"] = "openrouter"
-    assert providers.choose(env)[0].name == "openrouter"
+    env["JOBFACTS_SCOUT_PROVIDER"] = "anthropic"
+    assert providers.choose(env)[0].name == "anthropic"
     env["JOBFACTS_SCOUT_MODEL"] = "some/model"
     assert providers.choose(env)[1] == "some/model"
 
@@ -200,15 +199,16 @@ def test_choose_errors_name_variables_not_keys():
     assert SECRET not in str(error.value)
 
 
-def test_anthropic_sends_neither_temperature_nor_response_format():
-    anthropic = providers.PROVIDERS[0]
-    assert anthropic.name == "anthropic" and anthropic.params == {}
-    assert [p.name for p in providers.PROVIDERS] == ["anthropic", "deepseek", "openrouter"]
-    assert providers.PROVIDERS[1].params["response_format"] == {"type": "json_object"}
+def test_openrouter_and_anthropic_send_neither_temperature_nor_response_format():
+    assert [p.name for p in providers.PROVIDERS] == ["openrouter", "anthropic", "deepseek"]
+    assert providers.PROVIDERS[0].params == {}
+    assert providers.PROVIDERS[0].default_model == "openai/gpt-6-luna"
+    assert providers.PROVIDERS[1].params == {}
+    assert providers.PROVIDERS[2].params["response_format"] == {"type": "json_object"}
 
 
 def test_make_client_uses_the_providers_key_and_url():
-    p = providers.PROVIDERS[1]
+    p = next(p for p in providers.PROVIDERS if p.name == "deepseek")
     client = providers.make_client(p, {"DEEPSEEK_API_KEY": SECRET})
     assert client.api_key == SECRET and "deepseek.com" in str(client.base_url)
     assert client.max_retries == 2
@@ -722,7 +722,7 @@ def test_cli_run_with_a_fake_client_then_show(conn, seed, monkeypatch, capsys, t
     seed.add(title="Data Engineer", cantons=("ZH",))
     seed.add(title="Cook", cantons=("ZH",), days_old=1)
     chat = FakeChat([reply("strong", "Fits.", ("T",)), reply("no", "Not a fit.", ("S001",))])
-    provider = providers.PROVIDERS[1]
+    provider = next(p for p in providers.PROVIDERS if p.name == "deepseek")
     monkeypatch.setattr(providers, "from_env", lambda: (provider, "model-x", chat))
     path = str(write_profile(tmp_path))
     assert cli.main(["scout", "run", "--profile", path]) == 0

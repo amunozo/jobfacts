@@ -83,9 +83,9 @@ flowchart LR
   falls back to full text when the query cannot be embedded. A posting enters
   the similarity ranking only above a measured similarity floor, so a
   nonsense query returns nothing instead of its 200 nearest postings. `jobfacts daily`
-  embeds new and changed postings. If Mistral's API fails, the same model through
-  OpenRouter is used as a backup (12 stored postings: cosine similarity at least
-  0.99998 with the stored vectors). See `docs/search.md`.
+  embeds new and changed postings. Embeddings use OpenRouter (`mistralai/mistral-embed-2312`)
+  by default, with Mistral's own API as an optional backup (12 stored postings: cosine similarity
+  at least 0.99998 with the stored vectors). See `docs/search.md`.
 - **HTTP API and search page.** `jobfacts serve` starts a
   FastAPI service: `/api/search` returns the same results as `jobfacts search
   --json`, `/` is a server-rendered search page (filters, facts and their
@@ -221,7 +221,8 @@ uv run jobfacts search "machine learning" --canton VD --german-max intermediate
 ```
 
 `uv run jobfacts daily` runs the update steps in order. Collection needs no
-API key; relevance and extraction need `TYPESAFE_API_KEY`.
+API key; `OPENROUTER_API_KEY` alone runs relevance, extraction, embeddings and scout
+(with optional `TYPESAFE_API_KEY` as Jev primary and `MISTRAL_API_KEY` as embedding backup).
 
 ## Tests and CI
 
@@ -301,6 +302,6 @@ Each design decision, with the alternatives rejected, is in
 Python 3.12, FastAPI, Jinja2, pydantic, PostgreSQL 16 with pgvector,
 psycopg/psycopg_pool with plain SQL migrations, httpx, Docker Compose, Caddy
 (HTTPS), AWS Lightsail, systemd timers, Locust, pytest, ruff, uv, and GitHub
-Actions. Model/API providers: TypeSafe (Jev classifier), Mistral
-(`mistral-embed`), OpenRouter (comparison models and the backup route for Jev and for
-the Mistral embeddings).
+Actions. Model/API providers: OpenRouter (default route for `mistral-embed`, scout
+`openai/gpt-6-luna`, model comparisons, and Jev backup/direct), TypeSafe (optional direct
+primary for Jev), and Mistral (optional direct backup for `mistral-embed`).

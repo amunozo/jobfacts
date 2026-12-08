@@ -29,8 +29,20 @@ class Provider:
     params: dict  # extra keyword arguments for chat.completions.create
 
 
+OPENROUTER_MODEL = "openai/gpt-6-luna"
+
 # The order is the auto-detection order: the first provider whose key is set is used.
 PROVIDERS = [
+    # OpenRouter routes to many model families, including reasoning models (`openai/gpt-6-luna`,
+    # `anthropic/claude-haiku-5.5`) that do not accept `temperature` (verified against OpenRouter's
+    # model metadata on 2026-12-08). Send no extra parameters; the prompt asks for JSON.
+    Provider(
+        "openrouter",
+        "OPENROUTER_API_KEY",
+        "https://openrouter.ai/api/v1",
+        OPENROUTER_MODEL,
+        {},
+    ),
     # Anthropic's OpenAI-compatibility endpoint answers HTTP 400 to
     # response_format={"type": "json_object"} and, on recent models, to any temperature below 1
     # (verified from Anthropic's docs on 2026-12-05). So send neither; the prompt asks for JSON
@@ -48,13 +60,6 @@ PROVIDERS = [
             "response_format": {"type": "json_object"},
             "extra_body": {"thinking": {"type": "disabled"}},
         },
-    ),
-    Provider(
-        "openrouter",
-        "OPENROUTER_API_KEY",
-        "https://openrouter.ai/api/v1",
-        llm.MISTRAL_MODEL,
-        {"temperature": 0},
     ),
 ]
 

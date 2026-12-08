@@ -112,14 +112,15 @@ def _relevance(conn, totals: dict) -> None:
 
 
 def _extract(conn, totals: dict) -> None:
-    from jobfacts.extract.jev_backup import backup_line_for_results
+    from jobfacts.extract.jev_backup import backup_calls, backup_line
     from jobfacts.extract.run import make_extractor, run_extraction
 
-    run_id, results = run_extraction(conn, make_extractor("jev"), None, None, for_search=True)
+    extractor = make_extractor("jev")
+    run_id, results = run_extraction(conn, extractor, None, None, for_search=True)
     failed = sum(1 for x in results if x.error)
     cost = sum(x.cost_usd for x in results)
     print(f"run {run_id}: {len(results)} postings, {failed} errors, ${cost:.4f}")
-    if line := backup_line_for_results(results):
+    if line := backup_line(backup_calls(getattr(extractor, "client", None))):
         print(line)
     totals.update(
         extracted=len(results) - failed,

@@ -285,7 +285,7 @@ def test_scout_step_runs_and_reports(monkeypatch, capsys, tmp_path):
     path = tmp_path / "profile.toml"
     path.write_text('summary = "Invented candidate."', encoding="utf-8")
     monkeypatch.setenv("JOBFACTS_SCOUT_PROFILE", str(path))
-    provider = providers.PROVIDERS[1]
+    provider = next(p for p in providers.PROVIDERS if p.name == "deepseek")
     monkeypatch.setattr(providers, "from_env", lambda: (provider, "model-x", object()))
     seen = {}
 
@@ -312,7 +312,8 @@ def scout_with_summary(monkeypatch, tmp_path, summary):
     path = tmp_path / "profile.toml"
     path.write_text('summary = "Invented candidate."', encoding="utf-8")
     monkeypatch.setenv("JOBFACTS_SCOUT_PROFILE", str(path))
-    monkeypatch.setattr(providers, "from_env", lambda: (providers.PROVIDERS[1], "m", object()))
+    deepseek = next(p for p in providers.PROVIDERS if p.name == "deepseek")
+    monkeypatch.setattr(providers, "from_env", lambda: (deepseek, "m", object()))
     monkeypatch.setattr(run, "run_scout", lambda *a, **k: summary)
 
 

@@ -149,6 +149,7 @@ BACKUP_AFTER_FAILURES = 3  # calls in a row that failed on the primary before it
 # OpenRouter one had a cosine similarity of at least 0.99998 (docs/decisions.md, 2026-12-01).
 OPENROUTER_MISTRAL_MODEL = "mistralai/mistral-embed-2312"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
+MISTRAL_URL = "https://api.mistral.ai/v1"
 
 
 def failure_note(error: Exception) -> str:
@@ -160,12 +161,14 @@ def failure_note(error: Exception) -> str:
 class ApiEmbedder(Embedder):
     """An OpenAI-compatible embeddings endpoint; the API reports the tokens it counted.
 
-    With a `backup_client` (the same model through another provider, `backup_model` its id
-    there) a call that still fails on the primary after its retries is repeated on the backup.
-    After BACKUP_AFTER_FAILURES such calls in a row the primary is not called again by this
-    object: the web app builds its embedder once, so there it lasts until the app restarts.
-    `client=None` means the backup only. `calls` counts successful requests (one per document
-    batch or query), `backup_calls` those the backup served."""
+    `model` is the id stored in the database; `primary_model` is the id sent to `client`
+    (defaults to `model`, differs when OpenRouter is primary for Mistral). With a `backup_client`
+    (the same model through another provider, `backup_model` its id there) a call that still fails
+    on the primary after its retries is repeated on the backup. After BACKUP_AFTER_FAILURES such
+    calls in a row the primary is not called again by this object: the web app builds its embedder
+    once, so there it lasts until the app restarts. `client=None` means the backup only. `calls`
+    counts successful requests (one per document batch or query), `backup_calls` those the backup
+    served."""
 
     def __init__(
         self,
@@ -178,12 +181,16 @@ class ApiEmbedder(Embedder):
         sleep=time.sleep,
         backup_client=None,
         backup_model=None,
+        primary_model=None,
+        backup_name="OpenRouter",
     ):
         self.alias, self.model, self.price_per_mtok = alias, model, price_per_mtok
+        self.primary_model = primary_model or model
         self.client, self.max_items, self.max_chars = client, max_items, max_chars
         self.chunk = 64
         self.sleep = sleep
         self.backup_client, self.backup_model = backup_client, backup_model
+        self.backup_name = backup_name
         self.calls = 0
         self.backup_calls = 0
         self._failures = 0  # primary calls in a row that failed
@@ -226,7 +233,7 @@ class ApiEmbedder(Embedder):
         client, primary_error = self.client, None
         if client is not None:
             try:
-                response = self._create(client, self.model, texts, attempts)
+                response = self._create(client, self.primary_model, texts, attempts)
             except Exception as error:
                 if self.backup_client is None:
                     raise
@@ -266,27 +273,39 @@ def backup_line(embedder) -> str | None:
     served = getattr(embedder, "backup_calls", 0)
     if not served:
         return None
-    return f"OpenRouter backup served {served} of {embedder.calls} embedding calls"
+    name = getattr(embedder, "backup_name", "OpenRouter")
+    return f"{name} backup served {served} of {embedder.calls} embedding calls"
 
 
 def mistral_embedder() -> ApiEmbedder:
-    """Mistral's own API, with OpenRouter as the backup when OPENROUTER_API_KEY is set (the
-    backup alone if there is no MISTRAL_API_KEY)."""
+    """Mistral embeddings through OpenRouter by default (`OPENROUTER_API_KEY`), with Mistral's
+    own API (`MISTRAL_API_KEY`) as automatic backup when both are set (or primary when only
+    `MISTRAL_API_KEY` is set). The database model id stays `mistral-embed` either way."""
     from openai import OpenAI
 
     load_dotenv()
     # an empty or blank value in .env means "not set"
-    backup_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    key = os.environ.get("MISTRAL_API_KEY", "").strip()
-    if not key and not backup_key:
-        raise KeyError("MISTRAL_API_KEY")
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    mistral_key = os.environ.get("MISTRAL_API_KEY", "").strip()
+    if not openrouter_key and not mistral_key:
+        raise KeyError("OPENROUTER_API_KEY")
 
     def build(api_key, base_url):
         # retries with a longer backoff are made by `with_retries`
         return OpenAI(api_key=api_key, base_url=base_url, timeout=120, max_retries=1)
 
-    client = build(key, "https://api.mistral.ai/v1") if key else None
-    backup = build(backup_key, OPENROUTER_URL) if backup_key else None
+    if openrouter_key:
+        primary = build(openrouter_key, OPENROUTER_URL)
+        primary_model = OPENROUTER_MISTRAL_MODEL
+        backup = build(mistral_key, MISTRAL_URL) if mistral_key else None
+        backup_model = "mistral-embed" if backup else None
+        backup_name = "Mistral"
+    else:
+        primary = build(mistral_key, MISTRAL_URL)
+        primary_model = "mistral-embed"
+        backup = None
+        backup_model = None
+        backup_name = "OpenRouter"
     # List price read in 2026-11: $0.10 per million tokens (the same on OpenRouter). Mistral
     # limits the tokens of one request (16384), so a request carries at most 16 texts and 20000
     # characters.
@@ -294,11 +313,13 @@ def mistral_embedder() -> ApiEmbedder:
         "mistral",
         "mistral-embed",
         0.10,
-        client,
+        primary,
         16,
         20000,
         backup_client=backup,
-        backup_model=OPENROUTER_MISTRAL_MODEL if backup else None,
+        backup_model=backup_model,
+        primary_model=primary_model,
+        backup_name=backup_name,
     )
 
 

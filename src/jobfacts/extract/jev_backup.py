@@ -8,6 +8,8 @@ is parsed with the SDK's own `SystemOneResponse`, so callers read it the same wa
 
 import os
 import threading
+import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -27,6 +29,8 @@ KEY_ENV = "OPENROUTER_API_KEY"
 ROUTE = "openrouter"
 TIMEOUT = 120.0
 BREAKER_FAILURES = 3  # consecutive primary availability failures before it is skipped
+MAX_RETRIES = 2  # matches TypeSafeClient's default retries on transient failures
+RETRY_STATUSES = {408, 429}
 # Statuses that say TypeSafe itself is unusable (key, quota, rate, outage), not our request.
 UNAVAILABLE_STATUSES = {401, 402, 403, 408, 429}
 ERROR_BODY_CHARS = 300
@@ -53,13 +57,24 @@ class BackupError(RuntimeError):
 
 class OpenRouterJev:
     """`system_one(state, questions, model)` against OpenRouter; the model argument is ignored
-    because the backup always asks for OPENROUTER_MODEL. Responses carry `route == "openrouter"`."""
+    because it always asks for `self._model` (default OPENROUTER_MODEL). Responses carry
+    `route == "openrouter"`. Retries transient errors (408, 429, 5xx, network) like
+    TypeSafeClient."""
 
     def __init__(
-        self, api_key: str, http: httpx.Client | None = None, timeout: float = TIMEOUT
+        self,
+        api_key: str,
+        http: httpx.Client | None = None,
+        timeout: float = TIMEOUT,
+        max_retries: int = MAX_RETRIES,
+        sleep: Callable[[float], None] = time.sleep,
+        model: str = OPENROUTER_MODEL,
     ) -> None:
         self._key = api_key
         self._http = http or httpx.Client(timeout=timeout)
+        self._max_retries = max_retries
+        self._sleep = sleep
+        self._model = model
 
     @classmethod
     def from_env(cls) -> "OpenRouterJev | None":
@@ -69,23 +84,32 @@ class OpenRouterJev:
 
     def system_one(self, state: Any, questions: Any, model: str | None = None) -> SystemOneResponse:
         body = serialize(
-            {"state": state, "model": OPENROUTER_MODEL, "questions": normalize_questions(questions)}
+            {"state": state, "model": self._model, "questions": normalize_questions(questions)}
         )
-        try:
-            r = self._http.post(
-                OPENROUTER_URL,
-                content=body,
-                headers={
-                    "Authorization": f"Bearer {self._key}",
-                    "Content-Type": "application/json",
-                },
-            )
-        except httpx.HTTPError as error:
-            raise BackupError(
-                f"OpenRouter request failed: {type(error).__name__}: {error}"
-            ) from error
-        if not r.is_success:
+        headers = {
+            "Authorization": f"Bearer {self._key}",
+            "Content-Type": "application/json",
+        }
+        r: httpx.Response | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                r = self._http.post(OPENROUTER_URL, content=body, headers=headers)
+            except httpx.HTTPError as error:
+                if attempt < self._max_retries:
+                    self._sleep(float(2**attempt))
+                    continue
+                raise BackupError(
+                    f"OpenRouter request failed: {type(error).__name__}: {error}"
+                ) from error
+            if r.is_success:
+                break
+            if (r.status_code in RETRY_STATUSES or r.status_code >= 500) and (
+                attempt < self._max_retries
+            ):
+                self._sleep(float(2**attempt))
+                continue
             raise BackupError(f"OpenRouter HTTP {r.status_code}: {r.text[:ERROR_BODY_CHARS]}")
+        assert r is not None
         try:
             response = SystemOneResponse.from_http_response(
                 httpx2.Response(r.status_code, content=r.content)

@@ -1320,7 +1320,7 @@ def test_collect_reads_a_scout_board(conn, tmp_path):
 
 
 def fake_provider(monkeypatch, chat):
-    provider = providers.PROVIDERS[1]
+    provider = next(p for p in providers.PROVIDERS if p.name == "deepseek")
     monkeypatch.setattr(providers, "from_env", lambda: (provider, "model-x", chat))
     return provider
 
@@ -1630,7 +1630,7 @@ def test_the_item_form_still_works_next_to_the_board_form(conn, seed):
 
 
 def daily_args(monkeypatch, chat):
-    provider = providers.PROVIDERS[1]
+    provider = next(p for p in providers.PROVIDERS if p.name == "deepseek")
     return profile_for(), provider, "model-x", chat
 
 
