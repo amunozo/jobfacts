@@ -765,6 +765,8 @@ site = "broadbean_external"
 
 # Caterpillar (cat / wd5 / CaterpillarCareers) left out: its robots.txt disallows /CaterpillarCareers/ (checked 2026-11-06).
 
+# Accenture (accenture / wd103 / AccentureCareers) left out: Cloudflare bot challenge returns HTTP 429 on robots.txt and siteMap.xml (checked 2026-12-03).
+
 [[employer]]
 name = "CircuitHub"
 ats = "ashby"
@@ -1076,3 +1078,69 @@ board_id = "futureof-life"
 name = "Windfall Trust"
 ats = "ashby"
 board_id = "windfall"
+
+[[employer]]
+name = "Finary"
+ats = "ashby"
+board_id = "finary"
+
+[[employer]]
+name = "Mastra"
+ats = "ashby"
+board_id = "mastra"
+
+[[employer]]
+name = "SEON"
+ats = "ashby"
+board_id = "seon"
+
+[[employer]]
+name = "Herald"
+ats = "greenhouse"
+board_id = "heraldapi"
+
+[[employer]]
+name = "Grafana Labs"
+ats = "greenhouse"
+board_id = "grafanalabs"
+
+[[employer]]
+name = "Bask Health"
+ats = "workable"
+board_id = "bask-health-1"
+
+[[employer]]
+name = "Avaloq"
+ats = "smartrecruiters"
+board_id = "Avaloq1"
+
+[[employer]]
+name = "Ethon"
+ats = "ashby"
+board_id = "ethon"
+
+[[employer]]
+name = "Payward"
+ats = "ashby"
+board_id = "Payward"
+
+[[employer]]
+name = "GetYourGuide"
+ats = "ashby"
+board_id = "GetYourGuide"
+
+[[employer]]
+name = "Syngenta"
+ats = "smartrecruiters"
+board_id = "SyngentaGroup"
+
+[[employer]]
+name = "CASCINATION AG"
+ats = "personio"
+board_id = "cascination-ag"
+
+[[employer]]
+name = "SearchApi"
+ats = "ashby"
+board_id = "SearchApi"
+
