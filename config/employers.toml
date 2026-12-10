@@ -1144,3 +1144,34 @@ name = "SearchApi"
 ats = "ashby"
 board_id = "SearchApi"
 
+[[employer]]
+name = "Celonis"
+ats = "greenhouse"
+board_id = "celonis"
+
+[[employer]]
+name = "Ensono"
+ats = "greenhouse"
+board_id = "ensono"
+
+[[employer]]
+name = "OpenAI"
+ats = "ashby"
+board_id = "openai"
+
+[[employer]]
+name = "Capco"
+ats = "greenhouse"
+board_id = "capco"
+
+[[employer]]
+name = "Skydio"
+ats = "ashby"
+board_id = "skydio"
+
+[[employer]]
+name = "Luminovo"
+ats = "ashby"
+board_id = "luminovo"
+
+
