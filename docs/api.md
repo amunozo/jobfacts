@@ -34,9 +34,11 @@ An **endpoint** is one URL the server answers, with the kind of answer it gives.
 |---|---|---|
 | `GET /health` | none | JSON, 200 or 503 |
 | `GET /api/search` | password | JSON |
+| `GET /api/scout` | password | JSON: scout verdicts, runs and discovered boards |
 | `GET /` | password | HTML page (no JavaScript) |
 | `GET /search` | password | HTML page: a query box only |
 | `GET /runs` | password | HTML page: the last 30 daily runs |
+| `GET /scout` | password | HTML page: scout verdicts and discovered boards |
 | `GET /static/style.css` | password | the stylesheet |
 
 ### `GET /health`
@@ -71,6 +73,7 @@ The filters of `jobfacts search` as URL parameters (see `docs/search.md` for wha
 | `show_unclear_language`, `no_fixed_term` | flags |
 | `new_days` | first seen in the last N days |
 | `limit` | 1 to 100 (default 20) |
+| `offset` | non-negative integer, 0 or more (default 0), for paging through results |
 | `sort` | `relevance` (default; empty also means relevance) or `newest` (by posting date, newest first; same matches) |
 | `mode` | `words`, `meaning` or `hybrid` (default: hybrid) |
 | `evidence` | flag: add the supporting sentences to each result |
@@ -98,6 +101,22 @@ contain the error text). `warnings` also say when embeddings or relevance scores
 Errors are `{"error": "message"}`: status 400 for a value the spec does not allow, an unknown
 parameter (so a typo cannot silently drop a filter) or a bad number; 502 when `mode=meaning`
 was asked for and the query cannot be embedded; 503 when the database is not reachable.
+
+### `GET /api/scout`
+
+JSON view of the `/scout` page:
+
+```json
+{"groups": {"to_decide": [...], "yes": [...], "no": [...], "not_a_fit": [...]},
+ "last_run": {...},
+ "last_exploration": {...},
+ "boards": [...]}
+```
+
+`groups.to_decide` keeps all undecided items where `fit != "no"` (strong first, then newest); the
+other three groups cap at the newest 200 items, and `boards` lists up to the newest 100 explorer
+boards. Timestamps are ISO 8601 strings. When the scout tables have not been created yet, it
+returns empty lists and `null` runs instead of failing.
 
 ### `GET /`
 

@@ -955,3 +955,8 @@ Newest at the bottom.
     calibration (Brier 0.0371 vs 0.0389) slightly favoured Luna on the 96 non-refused postings,
     but the 4 refusals rule it out as a drop-in replacement.
 - **Rejected:** switching extraction or relevance to `openai/gpt-6-luna-decisions`.
+
+## 2026-12-10: Offset pagination on `/api/search`, `GET /api/scout`, and `deploy/pull-db.sh`
+- **What:** Added `offset` pagination to `search.Filters` and `/api/search` (keeping `MAX_LIMIT = 100`), exposed `/scout` data as `GET /api/scout` JSON, and added `deploy/pull-db.sh` to copy the server PostgreSQL database down to the local compose stack on demand.
+- **Why:** Clients reading the whole relevant pool from the live server (which runs `jobfacts daily` and the scout each morning) need more than 100 results plus scout verdicts and explorer-added boards, without running a second local daily pipeline. Keeping `MAX_LIMIT = 100` and paging with `offset` bounds per-request work and memory on the 1 GB Lightsail instance; `pull-db.sh` snapshots the server's `db` container read-only without interrupting the live app when local evaluation or debugging needs current data.
+- **Rejected:** raising `MAX_LIMIT` on `/api/search` to 5,000 (risks large single-request memory/CPU spikes on the 1 GB host); querying the server database directly over SSH from external tools instead of exposing `/api/scout` over the authenticated HTTP API.

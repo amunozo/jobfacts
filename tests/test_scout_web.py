@@ -304,3 +304,64 @@ def test_same_origin_posts_pass(conn, seed):
     headers = {"Sec-Fetch-Site": "same-origin", "Origin": "null"}
     assert post(make_client(conn), item, headers=headers).status_code == 303
     assert decision(conn, item) == "yes"
+
+
+@pytest.mark.db
+def test_api_scout_returns_json_groups_runs_and_boards(conn, seed):
+    open_id = add_item(conn, seed, "Open ML Role", "strong", "Strong match.", ("Remote CH.",))
+    done_id = add_item(conn, seed, "Decided Role", "possible")
+    store.set_decision(conn, done_id, "yes")
+    exp_id = store.start_exploration(conn, "prov", "model-x")
+    store.add_board(
+        conn,
+        exp_id,
+        name="Example Corp",
+        ats="ashby",
+        board_id="examplecorp",
+        extra={},
+        reason="Swiss AI team",
+        postings_seen=5,
+        swiss_seen=2,
+        sample_titles=["ML Engineer"],
+    )
+    store.finish_exploration(
+        conn,
+        exp_id,
+        status="ok",
+        steps=2,
+        searches=1,
+        probes=1,
+        added=1,
+        input_tokens=10,
+        output_tokens=5,
+        note="done",
+        report="Added one board.",
+    )
+    client = make_client(conn)
+    assert client.get("/api/scout").status_code == 401
+    r = client.get("/api/scout", headers=basic())
+    assert r.status_code == 200
+    body = r.json()
+    assert [i["id"] for i in body["groups"]["to_decide"]] == [open_id]
+    assert [i["id"] for i in body["groups"]["yes"]] == [done_id]
+    assert body["last_run"]["model"] == "model-x"
+    assert isinstance(body["last_run"]["started_at"], str)
+    assert body["last_exploration"]["added"] == 1
+    assert [b["name"] for b in body["boards"]] == ["Example Corp"]
+
+
+@pytest.mark.db
+def test_api_scout_without_tables_returns_empty_payload(conn):
+    conn.execute("DROP TABLE scout_boards")
+    conn.execute("DROP TABLE scout_explorations")
+    conn.execute("DROP TABLE scout_items")
+    conn.execute("DROP TABLE scout_runs")
+    conn.execute("SET search_path TO test_jobfacts")
+    r = make_client(conn).get("/api/scout", headers=basic())
+    assert r.status_code == 200
+    assert r.json() == {
+        "groups": {"to_decide": [], "yes": [], "no": [], "not_a_fit": []},
+        "last_run": None,
+        "last_exploration": None,
+        "boards": [],
+    }

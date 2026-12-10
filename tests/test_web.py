@@ -41,7 +41,9 @@ def seed(conn):
 # ---------- authentication and headers (no database needed) ----------
 
 
-@pytest.mark.parametrize("path", ["/", "/api/search", "/static/style.css", "/nothing-here"])
+@pytest.mark.parametrize(
+    "path", ["/", "/api/search", "/api/scout", "/static/style.css", "/nothing-here"]
+)
 def test_every_path_but_health_needs_the_password(path):
     client = make_client()
     r = client.get(path)
@@ -289,6 +291,20 @@ def test_api_evidence_is_opt_in(conn, seed):
 
 
 @pytest.mark.db
+def test_api_search_offset_pagination(conn, seed):
+    for i, title in enumerate(("Role One", "Role Two", "Role Three")):
+        seed.add(title=title, days_old=i)
+    client = make_client(conn)
+    p1 = client.get("/api/search", params={"limit": "2", "offset": "0"}, headers=basic()).json()
+    p2 = client.get("/api/search", params={"limit": "2", "offset": "2"}, headers=basic()).json()
+    p3 = client.get("/api/search", params={"limit": "2", "offset": "10"}, headers=basic()).json()
+    assert p1["total"] == p2["total"] == p3["total"] == 3
+    assert [r["title"] for r in p1["results"]] == ["Role One", "Role Two"]
+    assert [r["title"] for r in p2["results"]] == ["Role Three"]
+    assert p3["results"] == []
+
+
+@pytest.mark.db
 @pytest.mark.parametrize(
     "query",
     [
@@ -299,6 +315,8 @@ def test_api_evidence_is_opt_in(conn, seed):
         {"new_days": "soon"},
         {"limit": "0"},
         {"limit": "101"},
+        {"offset": "-1"},
+        {"offset": "soon"},
         {"remote": "maybe"},
         {"cantons": "ZH"},  # typo: unknown parameters are errors, not silently ignored
         {"mode": "meaning"},  # explicit mode without a query

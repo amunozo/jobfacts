@@ -14,6 +14,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -106,6 +107,17 @@ def same_site_post(sec_fetch_site: str | None, origin: str | None, host: str | N
 
 def human(value: str | None) -> str:
     return "not stated" if value is None else str(value).replace("_", " ")
+
+
+def _json_value(value):
+    """Convert dates and datetimes recursively so scout DB rows serialize to JSON."""
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _json_value(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_json_value(v) for v in value]
+    return value
 
 
 def make_environment() -> Environment:
@@ -500,8 +512,7 @@ def create_app(
             rows = []
         return HTMLResponse(env.get_template("runs.html").render(runs=run_rows(rows)))
 
-    @app.get("/scout", response_class=HTMLResponse)
-    def scout():
+    def load_scout():
         try:
             with connection_source() as conn, conn.transaction():
                 items = scout_store.list_items_to_show(conn, SCOUT_ITEMS_SHOWN)
@@ -514,6 +525,11 @@ def create_app(
                 exploration = scout_store.last_exploration(conn)
         except pg_errors.UndefinedTable:
             boards, exploration = [], None
+        return items, run, boards, exploration
+
+    @app.get("/scout", response_class=HTMLResponse)
+    def scout():
+        items, run, boards, exploration = load_scout()
         html = env.get_template("scout.html").render(
             groups=scout_groups(items),
             run_line=scout_run_line(run),
@@ -523,6 +539,17 @@ def create_app(
             samples_shown=SCOUT_SAMPLES_SHOWN,
         )
         return HTMLResponse(html)
+
+    @app.get("/api/scout")
+    def api_scout():
+        """JSON version of /scout: grouped triage items, recent runs, and discovered boards."""
+        items, run, boards, exploration = load_scout()
+        return {
+            "groups": _json_value(scout_groups(items)),
+            "last_run": _json_value(run),
+            "last_exploration": _json_value(exploration),
+            "boards": _json_value(boards),
+        }
 
     @app.post("/scout/boards/{board_id}")
     async def scout_board(board_id: int, request: Request):

@@ -70,6 +70,7 @@ def test_remote_values_and_or_with_cantons():
         Filters(german_max="lots"),
         Filters(new_days=-1),
         Filters(limit=0),
+        Filters(offset=-1),
     ],
 )
 def test_builder_rejects_values_outside_the_spec(bad):
@@ -508,6 +509,19 @@ def test_limit_counts_groups(conn, seed):
     hits, total = search.search(conn, Filters(limit=2))
     assert len(hits) == 2 and total == 3
     assert all(len(h.duplicates) == 1 for h in hits)
+
+
+@pytest.mark.db
+def test_offset_pages_groups_and_keeps_total(conn, seed):
+    for i, title in enumerate(("First", "Second", "Third")):
+        seed.add(title=title, days_old=i)
+    page1, total1 = search.search(conn, Filters(limit=2, offset=0))
+    page2, total2 = search.search(conn, Filters(limit=2, offset=2))
+    empty, total3 = search.search(conn, Filters(limit=2, offset=5))
+    assert total1 == total2 == total3 == 3
+    assert [h.title for h in page1] == ["First", "Second"]
+    assert [h.title for h in page2] == ["Third"]
+    assert empty == []
 
 
 @pytest.mark.db

@@ -52,7 +52,7 @@ flowchart LR
 ## What works today
 
 - **Collection.** Reads the official public job-board APIs and feeds of about
-  202 employers (203 boards): Greenhouse, Lever, Ashby, SmartRecruiters,
+  221 employers (222 boards): Greenhouse, Lever, Ashby, SmartRecruiters,
   Recruitee, Workable, Personio, Teamtailor and Workday (sitemap and
   structured data only). Postings go into PostgreSQL; postings that disappear
   are marked closed. Postings of a removed board are closed at the next run.
@@ -88,12 +88,14 @@ flowchart LR
   at least 0.99998 with the stored vectors). See `docs/search.md`.
 - **HTTP API and search page.** `jobfacts serve` starts a
   FastAPI service: `/api/search` returns the same results as `jobfacts search
-  --json`, `/` is a server-rendered search page (filters, facts and their
+  --json` (with `offset` pagination up to 100 rows per page), `/api/scout`
+  exposes scout verdicts and explorer-added boards as JSON, `/` is a server-rendered search page (filters, facts and their
   supporting quotes, no JavaScript), `/search` is a simpler page with only a
   query box, `/health` reports the database state.
   Everything except `/health` sits behind a password (HTTP Basic). It runs on
   one AWS Lightsail instance (Ubuntu 24.04, 1 GB RAM with 2 GB swap) in Docker
-  Compose behind Caddy with automatic Let's Encrypt HTTPS. See `docs/api.md`
+  Compose behind Caddy with automatic Let's Encrypt HTTPS (`deploy/pull-db.sh`
+  mirrors the server database locally on demand). See `docs/api.md`
   and `docs/deploy.md`.
 - **Light monitoring.** `jobfacts daily` records each run in a
   `daily_runs` table (status, failed step, the summary numbers, cost), shown at

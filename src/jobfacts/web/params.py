@@ -13,7 +13,7 @@ MAX_LIMIT = 100
 MAX_QUERY_CHARS = 500
 LISTS = {"canton", "work_mode", "seniority"}
 FLAGS = {"remote", "remote_unclear", "show_unclear_language", "no_fixed_term", "evidence"}
-SCALARS = {"query", "german_max", "french_max", "new_days", "limit", "mode", "sort"}
+SCALARS = {"query", "german_max", "french_max", "new_days", "limit", "offset", "mode", "sort"}
 TRUE = {"1", "true", "on", "yes"}
 FALSE = {"", "0", "false", "off", "no"}
 
@@ -59,6 +59,7 @@ def parse(items: list[tuple[str, str]]) -> Parsed:
     limit = _int("limit", scalars["limit"] or None)
     if limit is not None and limit > MAX_LIMIT:
         raise search.SearchError(f"limit must be at most {MAX_LIMIT}")
+    offset = _int("offset", scalars["offset"] or None)
     new_days = _int("new_days", scalars["new_days"] or None)
     if new_days is not None and not 0 <= new_days <= search.MAX_NEW_DAYS:
         raise search.SearchError(f"new_days must be between 0 and {search.MAX_NEW_DAYS}")
@@ -75,6 +76,7 @@ def parse(items: list[tuple[str, str]]) -> Parsed:
         seniority=lists["seniority"],
         new_days=new_days,
         limit=limit if limit is not None else 20,
+        offset=offset if offset is not None else 0,
         sort=scalars["sort"] or "relevance",
     )
     return Parsed(filters, scalars["mode"] or None, flags["evidence"])

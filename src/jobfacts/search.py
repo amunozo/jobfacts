@@ -87,6 +87,7 @@ class Filters:
     seniority: list[str] = field(default_factory=list)
     new_days: int | None = None
     limit: int = 20
+    offset: int = 0
     mode: str = "words"  # words | meaning | hybrid
     model: str = ""  # embedding model id (posting_embeddings.model), for meaning and hybrid
     sort: str = "relevance"  # relevance | newest (posting date, newest first)
@@ -119,6 +120,8 @@ class Filters:
             raise SearchError("the query contains control characters")
         if self.limit < 1:
             raise SearchError("--limit must be at least 1")
+        if self.offset < 0:
+            raise SearchError("offset must be at least 0")
 
 
 # The latest successful Jev extraction of each relevant, open board posting, counted only if
@@ -381,7 +384,7 @@ def search(
     else:
         rows = _rows(conn, *build(f, query_vector))
     groups = group_rows(rows)
-    shown = groups[: f.limit]
+    shown = groups[f.offset : f.offset + f.limit]
     evidence_by_id: dict[int, dict] = {}
     if evidence and shown:  # sentences are split only for the jobs that are shown
         sql, params = build_evidence([row["id"] for row, _ in shown])

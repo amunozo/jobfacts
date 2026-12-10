@@ -130,6 +130,17 @@ It asks you to type `overwrite`, dumps the local database (`pg_dump`), copies th
 newer migrations and starts the app again. After the push, let **only the server** run the
 daily job; if both run, they collect separately and the next push throws one side away.
 
+To mirror the server database back down to your local machine (for example, to run `search-eval`
+or inspect recent scout runs against live data):
+
+```
+deploy/pull-db.sh ubuntu@STATIC_IP path/to/key.pem    # or pass an SSH host alias; --yes skips prompt
+```
+
+`pull-db.sh` takes a read-only `pg_dump` snapshot from the server's database container without
+stopping the server, drops and recreates the local compose database, restores the snapshot, and
+runs `jobfacts migrate` locally.
+
 ## Check that it works
 
 ```
