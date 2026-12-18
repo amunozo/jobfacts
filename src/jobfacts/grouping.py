@@ -26,14 +26,15 @@ def title_key(title: str) -> str:
 
 
 def group_rows(rows: Iterable[Mapping[str, Any]]) -> list[tuple[Mapping[str, Any], list]]:
-    """Group rows (already in result order) by employer_id and `title_key(title)`.
+    """Group rows (already in result order) by employer_id and `title_key(title)`, apart for
+    private and public rows (a private posting is never listed as a duplicate of a public one).
 
     Returns [(representative, duplicates)] in order of first appearance; the representative
     is the first row of its group, the duplicates are the later rows of the group in order.
     """
     groups: dict[tuple, tuple[Mapping[str, Any], list]] = {}
     for row in rows:
-        key = (row["employer_id"], title_key(row["title"]))
+        key = (row["employer_id"], title_key(row["title"]), bool(row.get("private", False)))
         if key in groups:
             groups[key][1].append(row)
         else:

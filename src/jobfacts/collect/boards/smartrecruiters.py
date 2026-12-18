@@ -1,7 +1,7 @@
 """SmartRecruiters public postings API: a paged list plus one detail request per job."""
 
 from jobfacts.collect.http import get_json
-from jobfacts.collect.posting import Posting, parse_time
+from jobfacts.collect.posting import BoardRead, Posting, parse_time
 from jobfacts.text import html_to_text
 
 PAGE_SIZE = 100
@@ -69,14 +69,20 @@ def list_postings(client, board_id: str, extra: dict, max_total: int | None = No
     ]
 
 
-def fetch(client, board_id: str, extra: dict) -> list[Posting]:
+def fetch(client, board_id: str, extra: dict):
     postings = []
-    for item in list_items(client, board_id, extra):
+    place_filter = extra.get("place_filter")  # private employers: no detail request elsewhere
+    items = list_items(client, board_id, extra)
+    for item in items:
         posting = parse_list_item(item, board_id)
+        if place_filter and not place_filter(posting.location_raw):
+            continue
         # A failed detail request raises: the board then counts as failed, nothing closes.
         detail = get_json(client, f"{_base(board_id)}/{item['id']}")
         text = parse_detail_text(detail)
         postings.append(
             Posting(**{**posting.__dict__, "description_text": text}) if text else posting
         )
+    if place_filter:  # the guard must see that the board answered, whatever the filter kept
+        return BoardRead(postings=postings, listed=len(items))
     return postings

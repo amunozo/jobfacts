@@ -74,8 +74,13 @@ class PostingText:
 
     def is_extraction_eligible(self) -> bool:
         """Decision 7a: a Swiss location in the location field, or remote/anywhere/home office."""
-        swiss = locations.mentions_switzerland(self.location_raw, location_field=True)
-        return swiss or bool(_REMOTE.search(f"{self.location_raw} {self.title}"))
+        return is_extraction_eligible(self.title, self.location_raw)
+
+
+def is_extraction_eligible(title: str, location_raw: str) -> bool:
+    """The test of `PostingText.is_extraction_eligible`, on the two fields it reads."""
+    swiss = locations.mentions_switzerland(location_raw, location_field=True)
+    return swiss or bool(_REMOTE.search(f"{location_raw} {title}"))
 
 
 def label(sentence_id: int) -> str:

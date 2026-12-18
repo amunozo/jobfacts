@@ -598,14 +598,15 @@ def load_board_data(conn: psycopg.Connection) -> BoardData:
             "(SELECT min(c.started_at) FROM board_reads b "
             " JOIN collection_runs c ON c.id = b.run_id "
             " WHERE b.employer_id = e.id AND b.ok) "
-            "FROM employers e WHERE e.ats <> 'application'"
+            "FROM employers e WHERE e.ats <> 'application' "
+            "AND NOT e.extra @> '{\"private\": true}'"
         )
     ]
     postings = [
         BoardPosting(*r)
         for r in conn.execute(
             "SELECT id, employer_id, title, url, source_job_id, first_seen_at, closed_at "
-            "FROM postings WHERE origin = 'board'"
+            "FROM postings WHERE origin = 'board' AND NOT private"
         )
     ]
     return BoardData.build(employers, postings)

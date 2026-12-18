@@ -106,11 +106,18 @@ ITEM_COLUMNS = (
     "FROM scout_items i JOIN postings p ON p.id = i.posting_id "
     "JOIN employers emp ON emp.id = p.employer_id "
 )
+# A scout_boards row `b` whose board is a private employer's (private.py).
+IS_PRIVATE_BOARD = (
+    "EXISTS (SELECT 1 FROM employers e WHERE e.ats = b.ats "
+    "AND lower(e.board_id) = lower(b.board_id) AND e.extra @> '{\"private\": true}')"
+)
+# Verdicts on private postings (private.py) are never listed, whatever their age.
+NOT_PRIVATE = "NOT p.private"
 
 
 def list_items(conn, limit: int = 200) -> list[dict]:
     """The newest items first, with what the page shows about each posting."""
-    sql = ITEM_COLUMNS + "ORDER BY i.created_at DESC, i.id DESC LIMIT %s"
+    sql = ITEM_COLUMNS + f"WHERE {NOT_PRIVATE} ORDER BY i.created_at DESC, i.id DESC LIMIT %s"
     with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
         cur.execute(sql, (limit,))
         return cur.fetchall()
@@ -121,9 +128,10 @@ def list_items_to_show(conn, limit: int = 200) -> list[dict]:
     fit), newest first. Undecided items are never capped, so none falls off the page unseen.
     "To decide" is the page's group: no answer yet and a fit other than "no"."""
     sql = ITEM_COLUMNS + (
-        "WHERE (i.decision IS NULL AND i.fit <> 'no') OR i.id IN ("
-        "  SELECT id FROM scout_items WHERE decision IS NOT NULL OR fit = 'no' "
-        "  ORDER BY created_at DESC, id DESC LIMIT %s) "
+        f"WHERE {NOT_PRIVATE} AND ((i.decision IS NULL AND i.fit <> 'no') OR i.id IN ("
+        "  SELECT i2.id FROM scout_items i2 JOIN postings p2 ON p2.id = i2.posting_id "
+        "  WHERE (i2.decision IS NOT NULL OR i2.fit = 'no') AND NOT p2.private "
+        "  ORDER BY i2.created_at DESC, i2.id DESC LIMIT %s)) "
         "ORDER BY i.created_at DESC, i.id DESC"
     )
     with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
@@ -227,9 +235,13 @@ def add_board(
 
 
 def list_boards(conn) -> list[dict]:
-    """Every board the scout found, newest first, whatever its status."""
+    """Every board the scout found, newest first, whatever its status, except a board that is
+    (compared without case) a private employer's."""
     with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-        cur.execute("SELECT * FROM scout_boards ORDER BY added_at DESC, id DESC")
+        cur.execute(
+            f"SELECT * FROM scout_boards b WHERE NOT {IS_PRIVATE_BOARD} "
+            "ORDER BY added_at DESC, id DESC"
+        )
         return cur.fetchall()
 
 

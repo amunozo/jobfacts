@@ -82,6 +82,12 @@ def relevant_ids(conn: psycopg.Connection, model: str, origin: str = "board") ->
     return [r[0] for r in rows]
 
 
+def private_ids(conn: psycopg.Connection, ids: list[int]) -> set[int]:
+    """Of these postings, the ones flagged private (kept out of the website, see private.py)."""
+    rows = conn.execute("SELECT id FROM postings WHERE id = ANY(%s) AND private", (ids,))
+    return {r[0] for r in rows}
+
+
 def create_run(
     conn: psycopg.Connection,
     extractor: str,

@@ -26,6 +26,7 @@ REASON_CHARS = 300
 NAME_CHARS = 100
 # The web_search answer: titles kept per board, and the results that are not a board.
 BOARD_TITLES = 2
+NOT_AVAILABLE = "not available"  # the answer for a private employer's board (private.py)
 BOARD_TITLE_CHARS = 100
 OTHER_RESULTS = 8
 OTHER_DESCRIPTION_CHARS = 200
@@ -371,7 +372,7 @@ class _Run:
                     "status": self.status(ats, board_id),
                     "titles": [],
                 }
-            if len(entry["titles"]) < BOARD_TITLES:
+            if entry["status"] != NOT_AVAILABLE and len(entry["titles"]) < BOARD_TITLES:
                 entry["titles"].append(result.title[:BOARD_TITLE_CHARS])
         kept = list(boards)
         answer = {"boards": list(boards.values()), "other_results": other}
@@ -387,7 +388,18 @@ class _Run:
             self.seen.setdefault(seen_key, boards[seen_key]["board_id"])
         return answer
 
+    def is_private(self, ats: str, board_id: str) -> bool:
+        """The board is a private employer's (private.py): the model learns nothing about it."""
+        row = self.conn.execute(
+            "SELECT 1 FROM employers WHERE ats = %s AND lower(board_id) = lower(%s) "
+            "AND extra @> '{\"private\": true}'",
+            (ats, board_id),
+        ).fetchone()
+        return row is not None
+
     def status(self, ats: str, board_id: str) -> str:
+        if self.is_private(ats, board_id):
+            return NOT_AVAILABLE
         if self.collected(ats, board_id):
             return "already collected"
         state = store.board_state(self.conn, ats, board_id)
@@ -406,6 +418,8 @@ class _Run:
         return row is not None
 
     def probe_board(self, ats: str, board_id: str) -> dict:
+        if self.is_private(ats, board_id):  # before any read: no probe, no titles, no name
+            return {"exists": False, "error": NOT_AVAILABLE}
         key = self.key(ats, board_id)
         if key in self.probes:
             board_id, found = self.probes[key]
@@ -442,6 +456,8 @@ class _Run:
         def refuse(why: str) -> dict:
             return {"added": False, "why": why}
 
+        if self.is_private(ats, board_id):
+            return refuse(NOT_AVAILABLE)
         probed = self.probes.get(self.key(ats, board_id))
         if probed is None or not probed[1].ok:
             return refuse("probe this board first; it must exist and be readable")
@@ -489,10 +505,12 @@ class _Run:
 
 def _first_message(conn, profile) -> str:
     employers = conn.execute(
-        "SELECT name, ats FROM employers WHERE active ORDER BY name"
+        "SELECT name, ats FROM employers WHERE active AND NOT extra @> '{\"private\": true}' "
+        "ORDER BY name"
     ).fetchall()
     removed = conn.execute(
-        "SELECT name, ats FROM scout_boards WHERE status = 'removed' ORDER BY name"
+        f"SELECT name, ats FROM scout_boards b WHERE status = 'removed' "
+        f"AND NOT {store.IS_PRIVATE_BOARD} ORDER BY name"
     ).fetchall()
     return user_message(profile, employers, removed)
 

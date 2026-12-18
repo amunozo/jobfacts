@@ -6,7 +6,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from jobfacts import db, embed, search
+from jobfacts import db, embed, private, search
 from jobfacts.collect.run import collect
 from jobfacts.testset import HOLDOUT_SEED
 
@@ -37,6 +37,7 @@ def _search(conn, args) -> int:
         new_days=args.new_days,
         limit=args.limit,
         sort=args.sort,
+        include_private=args.include_private,
     )
     try:
         result = search.run(conn, filters, args.mode, args.model, evidence=args.evidence)
@@ -447,6 +448,11 @@ def main(argv: list[str] | None = None) -> int:
         default=embed.DEFAULT_MODEL,
         help="embedding model for meaning and hybrid (default %(default)s)",
     )
+    sea.add_argument(
+        "--include-private",
+        action="store_true",
+        help="also search the postings of the private places (JOBFACTS_PRIVATE_CONFIG)",
+    )
     sea.add_argument("--evidence", action="store_true", help="print supporting sentences")
     sea.add_argument("--json", action="store_true", help="print JSON for other programs")
     sco = sub.add_parser("scout", help="judge new postings for a private profile (experimental)")
@@ -780,6 +786,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(line)
             return 0
         summary = collect(conn, only=args.only)
+        refreshed = private.refresh_from_env(conn)
     c = summary.counts
     print(
         f"run {summary.run_id}: boards ok {summary.boards_ok}, failed {summary.boards_failed}; "
@@ -789,4 +796,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {name}: {note}")
     for name, error in summary.failures:
         print(f"  FAILED {name}: {error}")
+    if refreshed is not None:
+        print(f"private places: {refreshed.set_private} flagged, {refreshed.set_public} cleared")
     return 0

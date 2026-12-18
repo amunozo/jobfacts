@@ -75,7 +75,7 @@ def _load(conn: psycopg.Connection, origin: str) -> list[dict]:
         "SELECT p.id, e.name, p.title, p.location_raw, p.description_text, r.probability "
         "FROM postings p JOIN employers e ON e.id = p.employer_id "
         "LEFT JOIN relevance r ON r.posting_id = p.id AND r.model = %s "
-        "WHERE p.origin = %s AND p.description_text <> '' "
+        "WHERE p.origin = %s AND p.description_text <> '' AND NOT p.private "
         + ("AND p.closed_at IS NULL " if origin == "board" else "")
         + "ORDER BY p.id",
         (jev.MODEL, origin),

@@ -556,9 +556,9 @@ def test_evidence_only_for_shown_hits(conn, seed, monkeypatch):
     asked = []
     real = search.build_evidence
 
-    def spy(ids):
+    def spy(ids, **kwargs):
         asked.append(list(ids))
-        return real(ids)
+        return real(ids, **kwargs)
 
     monkeypatch.setattr(search, "build_evidence", spy)
     hits, total = search.search(conn, Filters(limit=1), evidence=True)
