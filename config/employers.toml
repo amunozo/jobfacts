@@ -1174,4 +1174,36 @@ name = "Luminovo"
 ats = "ashby"
 board_id = "luminovo"
 
+[[employer]]
+name = "Eraneos Switzerland AG"
+ats = "workday"
+board_id = "eraneos"
+wd = "wd3"
+site = "Eraneos_External_Career_Site"
 
+[[employer]]
+name = "Qube Research & Technologies"
+ats = "greenhouse"
+board_id = "quberesearchandtechnologies"
+
+[[employer]]
+name = "LGT"
+ats = "workday"
+board_id = "lgt"
+wd = "wd3"
+site = "lgtcurrentvacancies"
+
+[[employer]]
+name = "Noeri"
+ats = "ashby"
+board_id = "noeri"
+
+[[employer]]
+name = "Veeda AI"
+ats = "ashby"
+board_id = "veeda-ai"
+
+[[employer]]
+name = "GenPeach AI"
+ats = "ashby"
+board_id = "genpeach"
