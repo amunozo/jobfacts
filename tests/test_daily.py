@@ -43,7 +43,7 @@ def fake_steps(monkeypatch, calls, fail=None):
 
         return step
 
-    for name in ("migrate", "collect", "relevance", "extract", "embed", "scout"):
+    for name in ("migrate", "collect", "private", "relevance", "extract", "embed", "scout"):
         monkeypatch.setattr(daily, f"_{name}", make(name))
     monkeypatch.setattr(daily, "ensure_database", lambda: calls.append("db"))
     monkeypatch.setattr(daily, "open_postings", lambda conn: 10)
@@ -65,7 +65,16 @@ def test_order_and_summary(monkeypatch, capsys):
     calls = []
     fake_steps(monkeypatch, calls)
     assert daily.run_daily() == 0
-    assert calls == ["db", "migrate", "collect", "relevance", "extract", "embed", "scout"]
+    assert calls == [
+        "db",
+        "migrate",
+        "collect",
+        "private",
+        "relevance",
+        "extract",
+        "embed",
+        "scout",
+    ]
     assert (
         "daily: 10 open postings (+3 new, 1 closed), 2 relevant newly scored, "
         "2 extracted, 5 embedded, 0 errors, $0.004" in capsys.readouterr().out
@@ -84,7 +93,7 @@ def test_skip_collect(monkeypatch):
     calls = []
     fake_steps(monkeypatch, calls)
     assert daily.run_daily(skip_collect=True) == 0
-    assert calls == ["db", "migrate", "relevance", "extract", "embed", "scout"]
+    assert calls == ["db", "migrate", "private", "relevance", "extract", "embed", "scout"]
 
 
 def test_cli_flag(monkeypatch):

@@ -54,6 +54,23 @@ throwaway schema `test_jobfacts` in the compose database and are skipped
   really closed every role, its postings stay open until a non-empty read;
   check `board_reads` errors if a board keeps returning empty.
 
+## Private employers
+
+With `JOBFACTS_PRIVATE_CONFIG` set (`docs/search.md`, "Private places"), the employers of that
+file are loaded with the others and marked `"private": true` in `employers.extra`. For them the
+collector keeps only the postings whose location names one of the places, for every job system.
+The empty-answer guard looks at what the board returned, before that filter; a posting that was
+read but no longer names a place is closed. Workday skips pages whose URL names no place, and
+SmartRecruiters skips the detail request for list entries that name none. Stored postings that
+no longer name a place close, and an answer that lists postings but none in a place is a normal
+read, not an empty one. If the variable is set and the file cannot be read, `collect` stops
+before changing anything.
+
+The prefilters of public employers are not widened: a public Workday employer (URL prefilter for
+Swiss or remote places) or one with `country = "CH"` is read as before, so private places are not
+found at such employers. A board listed in `employers.toml` always wins, so it cannot also be
+private.
+
 ## Country filter (`country = "CH"`)
 
 An optional employer field (ISO 3166-1 alpha-2, any case) that keeps only postings

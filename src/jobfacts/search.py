@@ -91,6 +91,9 @@ class Filters:
     mode: str = "words"  # words | meaning | hybrid
     model: str = ""  # embedding model id (posting_embeddings.model), for meaning and hybrid
     sort: str = "relevance"  # relevance | newest (posting date, newest first)
+    # Private postings (private.py) are left out unless this is set. Only the command line and
+    # the password-protected API set it; the profile of the scout and the pages never do.
+    include_private: bool = False
 
     def validate(self) -> None:
         if self.sort not in SORTS:
@@ -141,23 +144,27 @@ JOIN LATERAL (
 """
 
 
-def stale_relevance_count(conn) -> int:
+def stale_relevance_count(conn, include_private: bool = False) -> int:
     """Relevance rows of Jev for open postings not made with the current relevance version
-    (closed postings are never re-scored, so they do not count)."""
+    (closed postings are never re-scored, so they do not count). Private postings count only
+    for a search that includes them: the number appears in the warnings of every page."""
     return conn.execute(
         "SELECT count(*) FROM relevance r JOIN postings p ON p.id = r.posting_id "
-        "WHERE p.closed_at IS NULL AND r.model = %s AND r.spec_version IS DISTINCT FROM %s",
+        "WHERE p.closed_at IS NULL AND r.model = %s AND r.spec_version IS DISTINCT FROM %s"
+        + ("" if include_private else " AND NOT p.private"),
         (jev.MODEL, jev.relevance_version()),
     ).fetchone()[0]
 
 
-def stale_embedding_count(conn, model: str) -> int:
+def stale_embedding_count(conn, model: str, include_private: bool = False) -> int:
     """Pool postings (`embed.POOL_FROM`) with no vector for the embedding model id `model`, or
-    whose vector was made from an older version of the posting (content hash differs)."""
+    whose vector was made from an older version of the posting (content hash differs). Private
+    postings count only for a search that includes them (see `stale_relevance_count`)."""
     return conn.execute(
         f"SELECT count(*) {embed.POOL_FROM} LEFT JOIN posting_embeddings e "
         "ON e.posting_id = p.id AND e.model = %(model)s "
-        f"{embed.POOL_WHERE} AND (e.posting_id IS NULL OR e.content_hash <> p.content_hash)",
+        f"{embed.POOL_WHERE} AND (e.posting_id IS NULL OR e.content_hash <> p.content_hash)"
+        + ("" if include_private else " AND NOT p.private"),
         {**embed.pool_params(), "model": model},
     ).fetchone()[0]
 
@@ -190,6 +197,8 @@ def build(
         raise SearchError("meaning search needs the query vector")
     params: dict = {"rel_model": jev.MODEL}
     where = ["p.closed_at IS NULL", "p.origin = 'board'"]
+    if not f.include_private:  # the one place every search (all modes, the scout) is cut
+        where.append("NOT p.private")
 
     location_parts = []
     if f.cantons:
@@ -243,7 +252,7 @@ def build(
         "p.id, p.employer_id, p.title, emp.name, p.url, p.first_seen_at, "
         f"{POSTED} AS posted_at_effective, x.office_cantons, x.office_places, "
         "x.work_mode, x.remote_from_switzerland, x.german, x.french, x.seniority, x.contract_type, "
-        f"p.location_raw, {rank} AS rank"
+        f"p.location_raw, p.private, {rank} AS rank"
     )
     sql = f"SELECT {columns} {_BASE}{join} WHERE {' AND '.join(where)} ORDER BY {order}"
     if top is not None:
@@ -252,13 +261,16 @@ def build(
     return sql, params
 
 
-def build_evidence(ids: list[int]) -> tuple[str, dict]:
-    """SQL for the description and the evidence sentence ids of the given postings."""
+def build_evidence(ids: list[int], include_private: bool = False) -> tuple[str, dict]:
+    """SQL for the description and the evidence sentence ids of the given postings. Private
+    postings are left out unless `include_private` (the ids come from `build`, which already
+    cut them; this keeps the function safe on its own)."""
     columns = "p.id, p.title, p.location_raw, p.description_text, " + ", ".join(
         f"x.{n}_sentences AS {n}_sentences" for n in EVIDENCE_FIELDS
     )
+    private = "" if include_private else " AND NOT p.private"
     return (
-        f"SELECT {columns} {_BASE} WHERE p.id = ANY(%(ids)s)",
+        f"SELECT {columns} {_BASE} WHERE p.id = ANY(%(ids)s){private}",
         {"rel_model": jev.MODEL, "ids": ids},
     )
 
@@ -283,6 +295,7 @@ class Hit:
     location_raw: str | None = None
     evidence: dict[str, list[str]] | None = None
     duplicates: list[dict] = field(default_factory=list)  # same job at other locations
+    private: bool = False  # only True in a search with `include_private`
 
     @property
     def where(self) -> str:
@@ -311,6 +324,7 @@ class Hit:
             "rank": self.rank,
             "location_raw": self.location_raw,
             "duplicates": self.duplicates,
+            "private": self.private,
         }
         if self.evidence is not None:
             d["evidence"] = self.evidence
@@ -387,7 +401,9 @@ def search(
     shown = groups[f.offset : f.offset + f.limit]
     evidence_by_id: dict[int, dict] = {}
     if evidence and shown:  # sentences are split only for the jobs that are shown
-        sql, params = build_evidence([row["id"] for row, _ in shown])
+        sql, params = build_evidence(
+            [row["id"] for row, _ in shown], include_private=f.include_private
+        )
         evidence_by_id = {r["id"]: _evidence(r) for r in _rows(conn, sql, params)}
     hits = []
     for row, dups in shown:
@@ -411,6 +427,7 @@ def search(
                 row["location_raw"],
                 evidence_by_id.get(row["id"]),
                 [{"id": d["id"], "url": d["url"], "location_raw": d["location_raw"]} for d in dups],
+                bool(row["private"]),
             )
         )
     return hits, len(groups)
@@ -438,7 +455,8 @@ def format_table(
         return "no matches"
     lines = [count_text(total, len(hits), mode_used), ""]
     for i, h in enumerate(hits, 1):
-        lines.append(f"{i}. {_cut(h.title, 90)}  ({h.employer})")
+        private = "  [private]" if h.private else ""
+        lines.append(f"{i}. {_cut(h.title, 90)}  ({h.employer}){private}")
         lines.append(
             f"   {_cut(h.where, 60)} | {h.work_mode} | de: {h.german} | fr: {h.french} "
             f"| {h.seniority} | posted {h.posted}"
@@ -544,13 +562,13 @@ def execute(conn: psycopg.Connection, f: Filters, plan: Plan, evidence: bool = F
     """Run the search of a `Plan` and add the warnings about stale data."""
     warnings = list(plan.warnings)
     if plan.mode != "words":
-        missing = stale_embedding_count(conn, plan.model)
+        missing = stale_embedding_count(conn, plan.model, f.include_private)
         if missing:
             warnings.append(
                 f"{missing} pool postings have no current {plan.alias} vector (new, "
                 f"changed or not embedded); run `jobfacts embed --model {plan.alias}`"
             )
-    stale = stale_relevance_count(conn)
+    stale = stale_relevance_count(conn, f.include_private)
     if stale:
         warnings.append(
             f"{stale} relevance rows are from an older version; run `jobfacts relevance`"

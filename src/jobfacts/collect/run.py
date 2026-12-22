@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import httpx
 import psycopg
 
+from jobfacts import private as private_places
 from jobfacts.collect import store
 from jobfacts.collect.boards import BOARDS, workday
 from jobfacts.collect.http import make_client
@@ -29,14 +30,27 @@ class RunSummary:
 def collect(
     conn: psycopg.Connection, only: str | None = None, fetchers=None, employers_file=None
 ) -> RunSummary:
-    """`fetchers` maps ats name to a fetch function; tests pass fakes, nothing else does."""
+    """`fetchers` maps ats name to a fetch function; tests pass fakes, nothing else does.
+
+    With JOBFACTS_PRIVATE_CONFIG set, the private employers are collected too and keep only
+    the postings whose location names one of the private places. An unreadable or invalid file
+    raises here, before anything is changed."""
     fetchers = fetchers or BOARDS
     started = time.monotonic()
-    closed_removed = store.load_employers(conn, employers_file or store.EMPLOYERS_FILE)
+    private_config = private_places.from_env()
+    closed_removed = store.load_employers(
+        conn, employers_file or store.EMPLOYERS_FILE, private_config
+    )
     sql = "SELECT id, name, ats, board_id, extra FROM employers WHERE active"
     employers = conn.execute(sql).fetchall()
     employers = [
         e for e in employers if e[2] in fetchers and (only is None or only in (e[1], e[2]))
+    ]
+    # A private employer is read only with the file loaded (it is inactive without it anyway).
+    employers = [
+        e
+        for e in employers
+        if private_config is not None or not private_places.is_private_employer(e[4])
     ]
     summary = RunSummary(run_id=store.start_run(conn))
     summary.counts.closed += closed_removed  # postings of employers removed from the file
@@ -61,20 +75,24 @@ def collect(
 
     def read(employer):
         employer_id, _, ats, board_id, extra = employer
+        extra = extra or {}
+        if private_places.is_private_employer(extra):
+            # Not stored: a runtime option for fetchers that can skip pages before reading them.
+            extra = {**extra, "place_filter": private_config.matches}
         try:
             with make_client() as client:
                 if employer_id in urls:
                     result = fetchers[ats](
                         client,
                         board_id,
-                        extra or {},
+                        extra,
                         known[employer_id],
                         known_urls=urls[employer_id],
                     )
                 elif employer_id in known:
-                    result = fetchers[ats](client, board_id, extra or {}, known[employer_id])
+                    result = fetchers[ats](client, board_id, extra, known[employer_id])
                 else:
-                    result = fetchers[ats](client, board_id, extra or {})
+                    result = fetchers[ats](client, board_id, extra)
                 if not isinstance(result, BoardRead):
                     result = BoardRead(postings=result)
                 return employer, result, None, result.rate_limited
@@ -90,13 +108,18 @@ def collect(
 
     def record(employer, result, error):
         employer_id, name = employer[0], employer[1]
-        if error is None and not result.postings and not result.seen_ids:
+        is_private = private_places.is_private_employer(employer[4])
+        if error is None and not result.postings and not result.seen_ids and not result.listed:
             open_now = store.open_count(conn, employer_id)
             if open_now:
                 # An empty answer from a board that had open postings is more
                 # likely a glitch than every role closing at once.
                 error = f"empty response while {open_now} postings were open; nothing closed"
         if error is None:
+            # After the empty-answer check: a board that answered but has no posting in the
+            # places is a normal result and closes what is stored; a silent board is not.
+            if is_private:
+                result = private_places.filter_read(result, private_config)
             c = store.record_success(
                 conn,
                 summary.run_id,
@@ -105,6 +128,7 @@ def collect(
                 result.seen_ids,
                 result.close_missing,
                 result.close_ids,
+                private=is_private,
             )
             if result.notes:
                 summary.notes.append((name, result.notes))

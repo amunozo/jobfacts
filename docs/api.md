@@ -77,6 +77,7 @@ The filters of `jobfacts search` as URL parameters (see `docs/search.md` for wha
 | `sort` | `relevance` (default; empty also means relevance) or `newest` (by posting date, newest first; same matches) |
 | `mode` | `words`, `meaning` or `hybrid` (default: hybrid) |
 | `evidence` | flag: add the supporting sentences to each result |
+| `include_private` | flag: also return private postings (see below); only on a server with a password |
 
 Each result has `posted`, the posting date (`YYYY-MM-DD`): the employer's publication date, or the
 first-seen date when there is none, and never later than the first-seen date (`docs/search.md`).
@@ -97,6 +98,12 @@ is the number of matches. The field keeps its name.
 `mode_used` is the mode that really ran: the default hybrid becomes `words` when there is no
 query, or when the query could not be embedded (then a warning says so; the warning does not
 contain the error text). `warnings` also say when embeddings or relevance scores are out of date.
+
+Private postings (`docs/search.md`, "Private places") are never returned unless `include_private=1`
+is sent, and then each result has `"private": true`. A server started without a password answers
+403 to any request that names `include_private` (even `include_private=0`), so opening the site
+later cannot expose them. `/` and `/search` do not know the parameter and answer 400 like any
+unknown one. `/health` and `/api/scout` never count or list private postings.
 
 Errors are `{"error": "message"}`: status 400 for a value the spec does not allow, an unknown
 parameter (so a typo cannot silently drop a filter) or a bad number; 502 when `mode=meaning`

@@ -960,3 +960,28 @@ Newest at the bottom.
 - **What:** Added `offset` pagination to `search.Filters` and `/api/search` (keeping `MAX_LIMIT = 100`), exposed `/scout` data as `GET /api/scout` JSON, and added `deploy/pull-db.sh` to copy the server PostgreSQL database down to the local compose stack on demand.
 - **Why:** Clients reading the whole relevant pool from the live server (which runs `jobfacts daily` and the scout each morning) need more than 100 results plus scout verdicts and explorer-added boards, without running a second local daily pipeline. Keeping `MAX_LIMIT = 100` and paging with `offset` bounds per-request work and memory on the 1 GB Lightsail instance; `pull-db.sh` snapshots the server's `db` container read-only without interrupting the live app when local evaluation or debugging needs current data.
 - **Rejected:** raising `MAX_LIMIT` on `/api/search` to 5,000 (risks large single-request memory/CPU spikes on the 1 GB host); querying the server database directly over SSH from external tools instead of exposing `/api/scout` over the authenticated HTTP API.
+
+## 2026-12-18: Private places, kept out of every page and default answer
+- **What:** an optional private file (`JOBFACTS_PRIVATE_CONFIG`, TOML, git-ignored `private/`
+  folder) lists `places` and extra `[[employer]]` boards. Postings found through it, and postings
+  that name a place without passing the public Swiss-or-remote test, get
+  `postings.private = true` (migration 013). They are collected, scored and extracted like any
+  other posting, but `search.build` leaves them out unless `Filters.include_private` is set, so
+  the pages, the scout, the health count and the default API never show them. `jobfacts search
+  --include-private` and `GET /api/search?include_private=1` (password required) return them
+  with `"private": true`.
+- **Why:** the same pipeline can then serve places outside the public scope without a second
+  deployment or a second database. Enforcing the rule in the one query builder (every mode, the
+  evidence query, the stale-data counts) beats checking each page, and a flag column survives
+  restarts and file changes.
+- **Rules that follow:** without the variable nothing changes. With it set, a missing or invalid
+  file is an error for the step that reads it, before that step changes anything. A private
+  employer keeps only the postings whose location names a place (whole words, case and accents
+  ignored); the "empty answer" guard looks at what the board returned, before that filter. When
+  the same board (compared without case) is also public, the public entry wins. The flag fails
+  closed: `true` becomes `false` only for a posting that is publicly eligible at an employer that
+  is not private. The API refuses `include_private` with 403 on a server without a password; the
+  HTML pages treat it as an unknown parameter.
+- **Rejected:** a separate database or schema (two things to migrate and back up); filtering in
+  the page templates (one forgotten page would leak); storing the places in the database (the
+  file is the only copy, so removing it removes them).

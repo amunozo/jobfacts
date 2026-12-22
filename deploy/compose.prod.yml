@@ -26,7 +26,8 @@ x-app: &app
     JOBFACTS_NO_DB_START: "1"
   # The folder `private/` in the project root holds the private scout profile.
   # Set JOBFACTS_SCOUT_PROFILE=/app/private/scout_profile.toml in the server's .env to switch
-  # the scout on (docs/scout.md). Read-only: the app never writes there.
+  # the scout on (docs/scout.md), and JOBFACTS_PRIVATE_CONFIG=/app/private/private_places.toml
+  # for the private places (docs/search.md). Read-only: the app never writes there.
   volumes:
     - ./private:/app/private:ro
   logging: *logging

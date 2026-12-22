@@ -97,6 +97,11 @@ flowchart LR
   Compose behind Caddy with automatic Let's Encrypt HTTPS (`deploy/pull-db.sh`
   mirrors the server database locally on demand). See `docs/api.md`
   and `docs/deploy.md`.
+- **Private places.** An optional git-ignored file (`JOBFACTS_PRIVATE_CONFIG`) adds places and
+  boards outside the public scope. Their postings are collected, scored and extracted, flagged
+  `private`, and left out of every page, the scout, the health count and the default API;
+  `jobfacts search --include-private` and `include_private=1` (password required) return them.
+  See `docs/search.md`.
 - **Light monitoring.** `jobfacts daily` records each run in a
   `daily_runs` table (status, failed step, the summary numbers, cost), shown at
   `/runs`; `/health` reports the last run; with `JOBFACTS_HEALTHCHECK_URL` set

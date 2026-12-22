@@ -310,6 +310,9 @@ def create_app(
     query_cache = embed.QueryCache()  # repeated queries skip the embedding API call
     env = make_environment()
     model_id = embed.model_id(model)
+    # Private postings (private.py) can be asked for only with a password: a server opened to
+    # everyone later must not hand them out.
+    private_allowed = bool(auth and password)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -370,7 +373,8 @@ def create_app(
             with connection_source() as conn:
                 open_postings, last_run = conn.execute(
                     "SELECT (SELECT count(*) FROM postings WHERE closed_at IS NULL "
-                    "AND origin = 'board'), (SELECT max(finished_at) FROM collection_runs)"
+                    "AND origin = 'board' AND NOT private), "
+                    "(SELECT max(finished_at) FROM collection_runs)"
                 ).fetchone()
                 last_daily_run = last_daily_run_status(conn)
         except Exception as error:  # any failure to reach or read the database
@@ -388,10 +392,13 @@ def create_app(
             "embedding_model": model_id,
         }
 
-    def run_search(request: Request, evidence: bool, items=None):
+    def run_search(request: Request, evidence: bool, items=None, allow_private: bool = False):
         """Parse, embed (no connection held), then search. Returns (parsed, result).
-        `items` replaces the request's own parameters when the caller has already reduced them."""
-        parsed = params.parse(request.query_params.multi_items() if items is None else items)
+        `items` replaces the request's own parameters when the caller has already reduced them.
+        `allow_private`: the JSON API only (the pages leave `include_private` unknown)."""
+        parsed = params.parse(
+            request.query_params.multi_items() if items is None else items, allow_private
+        )
         plan = search.prepare(
             parsed.filters,
             parsed.mode,
@@ -406,8 +413,12 @@ def create_app(
 
     @app.get("/api/search")
     def api_search(request: Request):
+        if params.PRIVATE_FLAG in request.query_params and not private_allowed:
+            return JSONResponse(
+                {"error": "include_private needs a server with a password"}, status_code=403
+            )
         try:
-            _, result = run_search(request, evidence=False)
+            _, result = run_search(request, evidence=False, allow_private=True)
         except search.EmbedError as error:
             return JSONResponse({"error": str(error)}, status_code=502)
         except search.SearchError as error:

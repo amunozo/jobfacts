@@ -1,4 +1,5 @@
-"""`jobfacts daily`: database up, migrate, collect, relevance, Jev extraction, embeddings, scout."""
+"""`jobfacts daily`: database up, migrate, collect, private places, relevance, Jev extraction,
+embeddings, scout."""
 
 import os
 import signal
@@ -95,6 +96,19 @@ def _collect(conn, totals: dict) -> None:
         boards_ok=summary.boards_ok,
         boards_failed=summary.boards_failed,
     )
+
+
+def _private(conn, totals: dict) -> None:
+    """Flag the postings of the private places (private.py) before they are scored and
+    extracted. Off without JOBFACTS_PRIVATE_CONFIG; an invalid file fails this step and changes
+    nothing. The line holds counts only: it can reach the logs and the run's warnings."""
+    from jobfacts import private
+
+    refreshed = private.refresh_from_env(conn)
+    if refreshed is None:
+        print(f"private places: off ({private.ENV_VAR} is not set)")
+        return
+    print(f"private places: {refreshed.set_private} flagged, {refreshed.set_public} cleared")
 
 
 def _relevance(conn, totals: dict) -> None:
@@ -320,6 +334,7 @@ def _work(skip_collect: bool, totals: dict, state: dict) -> str:
             if not skip_collect:
                 steps.append(("collect", _collect))
             steps += [
+                ("private", _private),
                 ("relevance", _relevance),
                 ("extract", _extract),
                 ("embed", _embed),

@@ -18,6 +18,37 @@ only new, changed or previously failed postings are read. It also redoes posting
 under an older `spec_version` (changed extraction rules). When several extractions exist,
 search shows the latest one. Experiment runs and extractions of an older text are never shown: a posting whose text changed disappears from search until `jobfacts daily` re-extracts it (an older spec version with the current text is still shown until then). Each hit also carries `location_raw`, the board's raw location text.
 
+## Private places
+
+An optional TOML file, named by `JOBFACTS_PRIVATE_CONFIG`, adds places outside the public scope:
+
+```toml
+places = ["Exampleville", "Testburg Nord"]   # whole words in the location field, any case or accent
+
+[[employer]]                                  # optional; same fields as config/employers.toml
+name = "Example Works"
+ats = "greenhouse"
+board_id = "exampleworks"
+```
+
+- Boards listed there are collected too, and keep only the postings whose location names a place
+  (so thousands of other postings are never stored or scored). A board that is also in
+  `employers.toml` or an active scout board (compared without case) stays public.
+- `jobfacts daily` (after collect, before relevance) and `jobfacts collect` recompute
+  `postings.private` for open postings: true for postings of a private board, and for postings
+  that name a place and are not publicly eligible (Swiss location or remote wording). It fails
+  closed: a flag turns false only when the posting is publicly eligible and its board is not
+  private. Private postings are scored and extracted like the others.
+- Search leaves them out in every mode unless `--include-private` (command line) or
+  `include_private=1` (API, password required) is given; the results then show `"private": true`
+  (`[private]` in the table). The pages, the scout, `/health` and the stale-data warnings never
+  include them, and a private posting is never grouped as a duplicate of a public one.
+- Flags are cleared only while the private file is set. If the feature is switched off (variable
+  unset) and a private board is made public, stored flags stay as they are until the file is set
+  again and a refresh runs (fail closed).
+- Without the variable nothing changes. With it set, a missing or invalid file stops the step
+  that reads it (`collect`, the flag step) before anything is closed, deactivated or flagged.
+
 ## Duplicates are grouped
 
 Many employers post one job once per city (EWOR: the same text in 20 cities; Tether: one

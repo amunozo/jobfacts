@@ -60,9 +60,17 @@ def run_relevance(
 
 
 def eligible_ids(conn: psycopg.Connection, model: str = jev.MODEL) -> list[int]:
-    """Relevant postings that pass decision 7a (Swiss location, or remote wording)."""
+    """Relevant postings that pass decision 7a (Swiss location, or remote wording) or are
+    flagged private (`private.py`: kept out of the website)."""
     ids = store.relevant_ids(conn, model, origin="board")
-    return [p.id for p in store.load_postings(conn, ids) if p.is_extraction_eligible()]
+    if not ids:  # load_postings reads every open posting for an empty list
+        return []
+    private = store.private_ids(conn, ids)
+    return [
+        p.id
+        for p in store.load_postings(conn, ids)
+        if p.id in private or p.is_extraction_eligible()
+    ]
 
 
 def add_places(p: PostingText, result: Result) -> None:

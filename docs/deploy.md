@@ -141,6 +141,22 @@ deploy/pull-db.sh ubuntu@STATIC_IP path/to/key.pem    # or pass an SSH host alia
 stopping the server, drops and recreates the local compose database, restores the snapshot, and
 runs `jobfacts migrate` locally.
 
+## Private places (optional)
+
+The private file of `docs/search.md` ("Private places") lives in the git-ignored `private/`
+folder of the repository on the server, which the app container mounts read-only at
+`/app/private`:
+
+```
+mkdir -p ~/jobfacts/private
+scp private_places.toml <server>:~/jobfacts/private/private_places.toml   # from your machine
+chmod 600 ~/jobfacts/private/private_places.toml
+echo 'JOBFACTS_PRIVATE_CONFIG=/app/private/private_places.toml' >> ~/jobfacts/.env
+```
+
+The next `jobfacts daily` reads it. Without the variable the feature is off. Keep the password
+set: the API refuses `include_private` on a server without one.
+
 ## Check that it works
 
 ```

@@ -25,12 +25,10 @@ class Counts:
     closed: int = 0
 
 
-def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE) -> int:
-    """Upsert employers from the TOML file and the boards the scout added. Employers no longer
-    listed become inactive and their open board postings are closed. Returns how many postings
-    that closed. A scout board the owner removed is simply not listed, so it is closed too."""
-    entries = tomllib.loads(path.read_text())["employer"]
+def _check_entries(entries: list[dict]) -> None:
     for entry in entries:
+        if "private" in entry:
+            raise ValueError(f"{entry['name']}: `private` is set by the program, not the file")
         if "country" in entry:
             country = entry["country"]
             if not (isinstance(country, str) and len(country) == 2 and country.isalpha()):
@@ -42,18 +40,36 @@ def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE) -> int
                     f"{entry['name']}: `country` is not supported for ats = {entry['ats']!r} "
                     f"(only {', '.join(COUNTRY_FILTER_ATS)})"
                 )
+
+
+def _upsert_employer(conn, name: str, ats: str, board_id: str, extra: dict) -> None:
+    conn.execute(
+        "INSERT INTO employers (name, ats, board_id, extra, active) "
+        "VALUES (%s, %s, %s, %s, true) "
+        "ON CONFLICT (ats, board_id) DO UPDATE "
+        "SET name = EXCLUDED.name, extra = EXCLUDED.extra, active = true",
+        (name, ats, board_id, json.dumps(extra)),
+    )
+
+
+def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE, private=None) -> int:
+    """Upsert employers from the TOML file and the boards the scout added. Employers no longer
+    listed become inactive and their open board postings are closed. Returns how many postings
+    that closed. A scout board the owner removed is simply not listed, so it is closed too.
+
+    `private` (a `private.PrivateConfig`, or None) adds the employers of the private file,
+    marked `"private": true` in `extra`. A board that is also public (this file or an active
+    scout board, compared without case) stays public: the public entry wins."""
+    entries = tomllib.loads(path.read_text())["employer"]
+    _check_entries(entries)
+    private_entries = list(private.employers) if private else []
+    _check_entries(private_entries)
     keys = []
     for entry in entries:
         extra = {k: v for k, v in entry.items() if k not in ("name", "ats", "board_id")}
         if "country" in extra:
             extra["country"] = extra["country"].upper()
-        conn.execute(
-            "INSERT INTO employers (name, ats, board_id, extra, active) "
-            "VALUES (%s, %s, %s, %s, true) "
-            "ON CONFLICT (ats, board_id) DO UPDATE "
-            "SET name = EXCLUDED.name, extra = EXCLUDED.extra, active = true",
-            (entry["name"], entry["ats"], entry["board_id"], json.dumps(extra)),
-        )
+        _upsert_employer(conn, entry["name"], entry["ats"], entry["board_id"], extra)
         keys.append((entry["ats"], entry["board_id"]))
     # Board ids are compared without case: job-board systems mostly ignore it, so "Acme" and
     # "acme" are the same board, and collecting both would store every posting twice.
@@ -61,17 +77,29 @@ def load_employers(conn: psycopg.Connection, path: Path = EMPLOYERS_FILE) -> int
     for name, ats, board_id, extra in _scout_boards(conn):
         if (ats, board_id.lower()) in in_file:  # the file wins: its name and options stay
             continue
-        conn.execute(
-            "INSERT INTO employers (name, ats, board_id, extra, active) "
-            "VALUES (%s, %s, %s, %s, true) "
-            "ON CONFLICT (ats, board_id) DO UPDATE "
-            "SET name = EXCLUDED.name, extra = EXCLUDED.extra, active = true",
-            (name, ats, board_id, json.dumps(extra or {})),
-        )
+        extra = {k: v for k, v in (extra or {}).items() if k != "private"}
+        _upsert_employer(conn, name, ats, board_id, extra)
         keys.append((ats, board_id))
+        in_file.add((ats, board_id.lower()))
+    for entry in private_entries:
+        if (entry["ats"], entry["board_id"].lower()) in in_file:  # public wins
+            continue
+        extra = {k: v for k, v in entry.items() if k not in ("name", "ats", "board_id")}
+        if "country" in extra:
+            extra["country"] = extra["country"].upper()
+        extra["private"] = True
+        _upsert_employer(conn, entry["name"], entry["ats"], entry["board_id"], extra)
+        keys.append((entry["ats"], entry["board_id"]))
+        in_file.add((entry["ats"], entry["board_id"].lower()))
     conn.execute(
         "UPDATE employers SET active = false WHERE (ats || ' ' || board_id) <> ALL(%s)",
         ([f"{a} {b}" for a, b in keys],),
+    )
+    # Same transaction as the marker above: no posting of a private employer, open or closed,
+    # is ever visible between the move to private and the next flag refresh.
+    conn.execute(
+        "UPDATE postings SET private = true WHERE NOT private AND employer_id IN "
+        "(SELECT id FROM employers WHERE active AND extra @> '{\"private\": true}')"
     )
     # A board that is no longer read can no longer prove its postings are open: close them,
     # or they would stay in search for ever. (Listing the employer again reopens what it finds.)
@@ -180,10 +208,13 @@ def record_success(
     seen_ids: frozenset[str] | set[str] = frozenset(),
     close_missing: bool = True,
     close_ids: frozenset[str] | set[str] = frozenset(),
+    private: bool = False,
 ) -> Counts:
     """Store a successful read in one transaction: insert, update, reopen, close the missing.
 
     `seen_ids` are postings the board listed but the collector did not re-read; they stay open.
+    `private`: the employer is private, so every posting stored or touched is flagged private
+    here already (never visible between this write and the next flag refresh).
     """
     counts = Counts()
     unique = {p.source_job_id: p for p in postings}
@@ -200,8 +231,8 @@ def record_success(
             if job_id not in existing:
                 conn.execute(
                     "INSERT INTO postings (employer_id, source_job_id, url, title, location_raw, "
-                    "description_text, posted_at, content_hash, source_version) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    "description_text, posted_at, content_hash, source_version, private) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (
                         employer_id,
                         job_id,
@@ -212,6 +243,7 @@ def record_success(
                         p.posted_at,
                         p.content_hash,
                         p.source_version,
+                        private,
                     ),
                 )
                 counts.new += 1
@@ -221,7 +253,7 @@ def record_success(
                 conn.execute(
                     "UPDATE postings SET url=%s, title=%s, location_raw=%s, description_text=%s, "
                     "posted_at=%s, content_hash=%s, source_version=%s, last_seen_at=now(), "
-                    "closed_at=NULL "
+                    "closed_at=NULL, private = private OR %s "
                     "WHERE employer_id=%s AND source_job_id=%s",
                     (
                         p.url,
@@ -231,6 +263,7 @@ def record_success(
                         p.posted_at,
                         p.content_hash,
                         p.source_version,
+                        private,
                         employer_id,
                         job_id,
                     ),
@@ -238,9 +271,9 @@ def record_success(
                 counts.updated += 1
             else:
                 conn.execute(
-                    "UPDATE postings SET last_seen_at = now(), source_version = %s "
-                    "WHERE employer_id = %s AND source_job_id = %s",
-                    (p.source_version, employer_id, job_id),
+                    "UPDATE postings SET last_seen_at = now(), source_version = %s, "
+                    "private = private OR %s WHERE employer_id = %s AND source_job_id = %s",
+                    (p.source_version, private, employer_id, job_id),
                 )
         keep = list(set(unique) | set(seen_ids))
         if seen_ids:

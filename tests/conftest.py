@@ -62,3 +62,12 @@ def no_real_scout(monkeypatch):
     monkeypatch.setattr(providers, "load_dotenv", lambda: None)
     for name in SCOUT_VARIABLES:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_real_private_config(monkeypatch):
+    """A developer's own `.env` must never switch the private places on in a test."""
+    from jobfacts import private
+
+    monkeypatch.setattr(private, "load_dotenv", lambda: None)
+    monkeypatch.delenv(private.ENV_VAR, raising=False)

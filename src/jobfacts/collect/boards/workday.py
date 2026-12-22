@@ -289,6 +289,15 @@ def fetch(
     base = f"https://{board_id}.{extra['wd']}.myworkdayjobs.com"
     robots = load_robots(client, base)
     prefilter = extra.get("prefilter", True)  # false for employers whose jobs are all Swiss
+    place_filter = extra.get("place_filter")  # private employers: the URL must name a place
+    if place_filter:
+        prefilter = True
+
+    def is_candidate(url: str) -> bool:
+        if place_filter:
+            return place_filter(url_location_text(url))
+        return url_is_candidate(url)
+
     sites = [extra["site"], *extra.get("extra_sites", [])]
     merge = len(sites) > 1 or "extra_sites" in extra  # one posting per requisition, not per URL
     key_of = (lambda url: requisition_key(job_id_from_url(url))) if merge else job_id_from_url
@@ -332,17 +341,22 @@ def fetch(
             # Main site wins, but a Swiss/remote URL beats a non-candidate one: the same
             # requisition may sit under a non-Swiss city on External and Zurich on Technology.
             if key not in entries or (
-                prefilter and not url_is_candidate(entries[key][0]) and url_is_candidate(url)
+                prefilter and not is_candidate(entries[key][0]) and is_candidate(url)
             ):
                 entries[key] = (url, lastmod)
 
     seen: set[str] = set()
     to_fetch = []
+    out_of_place: set[str] = set()  # private employers: listed, but no longer in a place
     for job_id, (url, lastmod) in entries.items():
-        seen.add(job_id)
-        if prefilter and not url_is_candidate(url):
+        if prefilter and not is_candidate(url):
             stats["skipped_by_prefilter"] += 1
+            if place_filter:
+                out_of_place.add(job_id)  # not "seen": a stored copy must close
+            else:
+                seen.add(job_id)
             continue
+        seen.add(job_id)
         stats["kept_by_prefilter"] += 1
         if job_id in known and (lastmod is None or lastmod == known[job_id]):
             stats["unchanged"] += 1
@@ -378,7 +392,9 @@ def fetch(
     close_ids: set[str] = set()
     gone_note = ""
     if capped_sites and known_urls and not stopped_early:
-        absent = [(i, known_urls[i]) for i in known_urls if i not in seen][:MAX_GONE_CHECKS]
+        absent = [
+            (i, known_urls[i]) for i in known_urls if i not in seen and i not in out_of_place
+        ][:MAX_GONE_CHECKS]
         checked = 0
         shell_ids: set[str] = set()
         for job_id, url in absent:
@@ -426,7 +442,8 @@ def fetch(
         seen_ids=seen,
         notes=notes,
         close_missing=not capped_sites,
-        close_ids=close_ids,
+        close_ids=close_ids | out_of_place,
+        listed=len(entries),
         rate_limited=rate_limited,
     )
 
