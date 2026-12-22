@@ -4,13 +4,13 @@ The scout looks at new postings for one person and says which ones deserve that 
 attention, with the posting sentences that support each verdict. The person then answers yes
 or no on a page.
 
-**Status (6 December 2026): the code and its tests exist, and the findings of a code review
+**Status (22 December 2026): the code and its tests exist, and the findings of a code review
 are fixed. One first real run was made on a developer machine (below): 31 real postings
 judged by a real model, five explorations with real web searches and real boards. It showed
 that everything runs end to end and what it costs in tokens, and it found two limits that
-were too low. Whether the verdicts are right has not been measured: no posting has been
-labelled, and the scout does not run on the deployed server.** It finds,
-judges and (step 4) adds employer boards; it does not write applications or submit anything.
+were too low. Since 6 December 2026 the scout also runs on the deployed server as part of the
+daily run (207 postings judged there by 22 December). Whether the verdicts are right has not
+been measured: no posting has been labelled.** It finds, judges and (step 4) adds employer boards; it does not write applications or submit anything.
 
 ### The first real run (6 December 2026)
 

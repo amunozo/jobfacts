@@ -204,8 +204,9 @@ longer texts.
   employers missing from the collector and adds their boards after code has read them. The
   code and its tests exist. One first real run was made on 6 December 2026 on a developer
   machine (31 postings judged, five explorations; token counts and what it found are in
-  `docs/scout.md`). No verdict has been checked against a label, and the scout does not run
-  on the deployed server.
+  `docs/scout.md`). Since that day it also runs on the deployed server as part of the daily
+  run (207 postings judged there by 22 December 2026). No verdict has been checked against a
+  label.
 - Outside monitoring alerts (healthchecks.io dead-man switch and an uptime
   monitor for `/health` — the code is deployed, the external checks are not
   configured yet).
